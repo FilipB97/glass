@@ -63,11 +63,11 @@ class FakeTransport {
     return new WritableStream({ write: (c) => { stream.chunks.push(c); }, abort: () => { stream.aborted = true; } });
   }
   /** A pong saying how far the host has read our input. */
-  pong({ streams, events, busy = false }) {
+  pong({ streams, events, busy = false, age = 0 }) {
     const view = new DataView(new ArrayBuffer(32));
     view.setUint8(0, KIND_PONG);
     view.setUint8(1, busy ? 1 : 0);
-    view.setFloat64(8, performance.now(), true);
+    view.setFloat64(8, performance.now() - age, true);
     view.setUint32(24, streams, true);
     view.setUint32(28, events, true);
     this.dgramIn.enqueue(new Uint8Array(view.buffer));
@@ -345,6 +345,32 @@ test('input that is only slow, or a host busy typing, keeps its stream', async (
   await a.pong({ streams: 1, events: 9 });
   skew += 9000;
   await a.pong({ streams: 1, events: 9 });
+  assert.equal(a.uni.length, 1);
+  w.leave();
+});
+
+test('stuck input moves on within a second, later on a slow link', async () => {
+  for (const [age, waits] of [[50, 950], [300, 1550]]) {
+    const { w, a } = await withInput();
+    w.send(move());
+    skew += waits - 100 + age;
+    await a.pong({ streams: 1, events: 0, age });
+    assert.equal(a.uni.length, 1, `${age} ms: too soon`);
+    skew += 100;
+    await a.pong({ streams: 1, events: 0, age });
+    await until(() => a.uni.length === 2, `${age} ms: new input stream`);
+    w.leave();
+  }
+});
+
+test('pongs that are seconds old don\'t count against input sent since', async () => {
+  const { w, a } = await withInput();
+  skew += 20000;
+  w.send(move());
+  for (let i = 0; i < 8; i++) {
+    skew += 1000;
+    await a.pong({ streams: 1, events: 0, age: 11000 });
+  }
   assert.equal(a.uni.length, 1);
   w.leave();
 });

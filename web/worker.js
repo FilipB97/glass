@@ -23,7 +23,12 @@ const SILENCE_TIMEOUT_MS = 3000;
 const FIRST_SILENCE_TIMEOUT_MS = 10000;
 // The host answers pings but reads no more of our input: its stream is stuck (seen in
 // Chromium on Android, on cellular).
-const INPUT_STUCK_MS = 2000;
+// Pongs come every PING_INTERVAL_MS, so this is just under two of them.
+const INPUT_STUCK_MS = 900;
+// Longer on a slow link, where a lost packet takes a few round trips to get there.
+const INPUT_STUCK_RTTS = 5;
+// The longest wait, and the one for a new stream: if that sticks too, the session ends.
+const INPUT_STUCK_MAX_MS = 2000;
 const NACK_TICK_MS = 20;
 const MIC_AFTER_MS = 500;
 const SOUND_WAIT_MS = 6000;
@@ -81,9 +86,9 @@ let aborted = false; // this session or attempt was ended on purpose: see endAtt
 let attemptAt = 0; // when this attempt started
 let datagramWriter;
 let inputWriter;
-// The input stream in use: events sent on it, how many the host has read, since when it's
-// been behind without reading any, and the streams the host had seen before this one.
-let input = { sent: 0, read: 0, stuckAt: undefined, before: 0, replaced: false, failed: false };
+// The input stream in use: events sent on it, how many the host has read, since when the
+// next one has been waiting, and the streams the host had seen before this one.
+let input = { sent: 0, read: 0, waitingSince: 0, before: 0, replaced: false, failed: false };
 let bench; // BenchProbe, when the page asked for it (bench/ only)
 let sawFrame = false; // this connection has drawn a picture
 let soundWaiting = false; // sound and the mic start after the first picture
@@ -825,11 +830,11 @@ function onPong(view) {
   clockOffsetUs = best.offsetUs;
   clockSynced = true;
   rttMs = rtt;
-  if (seen) checkInput(seen, now);
+  if (seen) checkInput(seen, clientMs, best.rtt);
 }
 
 async function openInput(session, before = 0) {
-  input = { sent: 0, read: 0, stuckAt: undefined, before, replaced: before > 0, failed: false };
+  input = { sent: 0, read: 0, waitingSince: performance.now(), before, replaced: before > 0, failed: false };
   inputWriter = undefined;
   const stream = await session.createUnidirectionalStream();
   if (transport !== session) return;
@@ -840,7 +845,10 @@ async function openInput(session, before = 0) {
 function sendInput(bytes) {
   const on = input;
   // (Counted while a replacement is still opening too: that can hang as well.)
-  if (inputWriter || on.replaced) on.sent += bytes.length / INPUT_EVENT_LEN;
+  if (inputWriter || on.replaced) {
+    if (on.read >= on.sent) on.waitingSince = performance.now();
+    on.sent += bytes.length / INPUT_EVENT_LEN;
+  }
   if (!inputWriter) return;
   inputWriter.write(bytes).catch((e) => {
     if (on.failed || on !== input || !inputWriter) return;
@@ -849,19 +857,21 @@ function sendInput(bytes) {
   });
 }
 
-/** Input that stops getting through goes on a new stream; if that doesn't either, reconnect. */
-function checkInput(seen, now) {
+/**
+ * Input that stops getting through goes on a new stream; if that doesn't either, reconnect.
+ * Times are from when the ping left (`pingMs`): on a congested link its pong can be seconds
+ * old, and says nothing about input sent since.
+ */
+function checkInput(seen, pingMs, rtt) {
   if (!seen.streams) return; // not signed in yet
   const read = seen.streams > input.before ? seen.events : 0;
   const moved = read > input.read;
   input.read = Math.max(input.read, read);
   if (moved) input.replaced = false;
-  if (moved || seen.busy || input.read >= input.sent) {
-    input.stuckAt = undefined;
-    return;
-  }
-  input.stuckAt ??= now;
-  if (now - input.stuckAt < INPUT_STUCK_MS) return;
+  if (moved || seen.busy) input.waitingSince = Math.max(input.waitingSince, pingMs);
+  if (input.read >= input.sent) return;
+  const wait = input.replaced ? INPUT_STUCK_MAX_MS : Math.min(INPUT_STUCK_MAX_MS, Math.max(INPUT_STUCK_MS, rtt * INPUT_STUCK_RTTS));
+  if (pingMs - input.waitingSince < wait) return;
   const state = { sent: input.sent, read: input.read, rtt: Math.round(rttMs) };
   if (input.replaced) {
     log('warn', 'input is stuck on a new stream too', state);

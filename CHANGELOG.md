@@ -2,6 +2,12 @@
 
 What changed in each release of Glass. `glass update` (or the Glass app) installs the newest; every build is on [GitHub Releases](https://github.com/Ntarasiuk/glass/releases).
 
+## Unreleased
+
+### Viewer
+
+- **When your mouse and keyboard stop getting through, they come back in about a second instead of two or more.** On a slow, congested connection, Glass also no longer mistakes late input for stuck input and reconnects. Thanks to @limchang for [testing it](https://github.com/Ntarasiuk/glass/issues/355).
+
 ## 0.27.3
 
 December 26, 2026
