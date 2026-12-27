@@ -92,6 +92,8 @@ class SessionActivity : FragmentActivity(), SessionView.Host {
         turn(store.landscape)
         screen.explain = !store.explained
         view.trackpad = screen.trackpad
+        screen.reverseScroll = store.reverseScroll
+        view.reverseScroll = screen.reverseScroll
 
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -374,6 +376,11 @@ class SessionActivity : FragmentActivity(), SessionView.Host {
             view.trackpad = on
             store.trackpad = on
             say(if (on) "Your finger moves the pointer, like on a laptop's trackpad" else "Tap things where they are")
+        },
+        reverseScroll = { on ->
+            screen.reverseScroll = on
+            view.reverseScroll = on
+            store.reverseScroll = on
         },
         landscape = { on ->
             store.landscape = on

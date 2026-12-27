@@ -2,6 +2,12 @@
 
 What changed in each release of Glass. `glass update` (or the Glass app) installs the newest; every build is on [GitHub Releases](https://github.com/Ntarasiuk/glass/releases).
 
+## Unreleased
+
+### Android app
+
+- **Reverse scrolling.** For a computer that already turns scrolling around, such as a Mac with Mos, two fingers and a mouse's wheel can now scroll the other way. It's under the trackpad button, with the choice of trackpad or touch. Thanks to @faga295 for [asking](https://github.com/Ntarasiuk/glass/issues/335).
+
 ## 0.27.3
 
 December 26, 2026

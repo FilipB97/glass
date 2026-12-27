@@ -22,6 +22,11 @@ class Store(context: Context) {
         get() = if (prefs.contains("trackpad")) prefs.getBoolean("trackpad", true) else null
         set(v) = prefs.edit { if (v == null) remove("trackpad") else putBoolean("trackpad", v) }
 
+    /** Scrolls the other way: for a computer that turns scrolling around itself (Mos on a Mac, say). */
+    var reverseScroll: Boolean
+        get() = prefs.getBoolean("reverseScroll", false)
+        set(v) = prefs.edit { putBoolean("reverseScroll", v) }
+
     var sound: Boolean
         get() = prefs.getBoolean("sound", true)
         set(v) = prefs.edit { putBoolean("sound", v) }
