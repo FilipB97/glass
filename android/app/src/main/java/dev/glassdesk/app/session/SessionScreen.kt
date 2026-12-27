@@ -32,9 +32,11 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedSecureTextField
@@ -59,7 +61,10 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -93,6 +98,7 @@ class SessionScreenState {
     var displays by mutableStateOf(emptyList<Display>())
     var display by mutableStateOf("")
     var trackpad by mutableStateOf(true)
+    var reverseScroll by mutableStateOf(false)
     var sound by mutableStateOf(true)
     /** Kept sideways. */
     var landscape by mutableStateOf(false)
@@ -119,6 +125,7 @@ class SessionActions(
     val keyboard: (Boolean) -> Unit,
     val tap: (Int) -> Unit,
     val trackpad: (Boolean) -> Unit,
+    val reverseScroll: (Boolean) -> Unit,
     val landscape: (Boolean) -> Unit,
     val sound: (Boolean) -> Unit,
     val display: (String) -> Unit,
@@ -237,7 +244,7 @@ private fun Controls(s: SessionScreenState, actions: SessionActions, wide: Boole
                 val controls: @Composable (Modifier) -> Unit = { slot ->
                     if (s.canInput) {
                         Control(R.drawable.ic_keyboard, "Keyboard", slot) { actions.keyboard(true) }
-                        Control(if (s.trackpad) R.drawable.ic_trackpad else R.drawable.ic_touch, if (s.trackpad) "Touch the screen directly" else "Use it as a trackpad", slot) { actions.trackpad(!s.trackpad) }
+                        Fingers(s, actions, slot)
                         Control(R.drawable.ic_paste, "Paste what you copied here", slot) { actions.paste() }
                     }
                     if (s.displays.size > 1) Displays(s, actions, slot)
@@ -273,6 +280,38 @@ private fun Control(@DrawableRes icon: Int, label: String, modifier: Modifier = 
     Box(modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Button, onClick = act), Alignment.Center) {
         Icon(painterResource(icon), label, Modifier.size(24.dp), tint)
     }
+
+/** What fingers do: the pointer's way, and which way they scroll. */
+@Composable
+private fun Fingers(s: SessionScreenState, actions: SessionActions, modifier: Modifier) {
+    var menu by remember { mutableStateOf(false) }
+    Box(modifier) {
+        Control(if (s.trackpad) R.drawable.ic_trackpad else R.drawable.ic_touch, "Trackpad, touch and scrolling") { menu = true }
+        DropdownMenu(menu, { menu = false }) {
+            val pick: @Composable (String, Int, Boolean, () -> Unit) -> Unit = { label, icon, on, act ->
+                val color = if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                DropdownMenuItem(
+                    text = { Text(label, color = color) },
+                    modifier = Modifier.semantics { selected = on },
+                    leadingIcon = { Icon(painterResource(icon), null, Modifier.size(24.dp), color) },
+                    onClick = {
+                        menu = false
+                        act()
+                    },
+                )
+            }
+            pick("Use it as a trackpad", R.drawable.ic_trackpad, s.trackpad) { actions.trackpad(true) }
+            pick("Touch the screen directly", R.drawable.ic_touch, !s.trackpad) { actions.trackpad(false) }
+            HorizontalDivider()
+            DropdownMenuItem(
+                text = { Text("Reverse scrolling") },
+                modifier = Modifier.semantics { toggleableState = ToggleableState(s.reverseScroll) },
+                trailingIcon = { Checkbox(s.reverseScroll, null) },
+                onClick = { actions.reverseScroll(!s.reverseScroll) },
+            )
+        }
+    }
+}
 
 @Composable
 private fun Displays(s: SessionScreenState, actions: SessionActions, modifier: Modifier) {

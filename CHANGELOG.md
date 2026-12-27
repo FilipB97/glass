@@ -8,6 +8,10 @@ What changed in each release of Glass. `glass update` (or the Glass app) install
 
 - **When your mouse and keyboard stop getting through, they come back in about a second instead of two or more.** On a slow, congested connection, Glass also no longer mistakes late input for stuck input and reconnects. Thanks to @limchang for [testing it](https://github.com/Ntarasiuk/glass/issues/355).
 
+### Android app
+
+- **Reverse scrolling.** For a computer that already turns scrolling around, such as a Mac with Mos, two fingers and a mouse's wheel can now scroll the other way. It's under the trackpad button, with the choice of trackpad or touch. Thanks to @faga295 for [asking](https://github.com/Ntarasiuk/glass/issues/335).
+
 ## 0.27.3
 
 December 26, 2026
