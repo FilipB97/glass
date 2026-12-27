@@ -312,21 +312,26 @@ async function withInput() {
   return { w, a };
 }
 
+/** `n` pongs in a row, a ping interval apart. */
+async function pongs(a, n, seen) {
+  for (let i = 0; i < n; i++) {
+    skew += 500;
+    await a.pong(seen);
+  }
+}
+
 test('input the host stops reading moves to a new stream; if that sticks too, it reconnects', async () => {
   const { w, a } = await withInput();
   for (let i = 0; i < 3; i++) w.send(move());
-  await a.pong({ streams: 1, events: 1 });
-  await a.pong({ streams: 1, events: 1 });
-  skew += 2100;
-  await a.pong({ streams: 1, events: 1 });
+  await pongs(a, 4, { streams: 1, events: 1 });
   await until(() => a.uni.length === 2, 'new input stream');
   assert.equal(a.uni[0].aborted, true);
   w.send(move());
   await until(() => a.uni[1].chunks.length === 2, 'input on the new stream');
   // The old stream's count says nothing about the new one.
-  await a.pong({ streams: 1, events: 1 });
-  skew += 2100;
-  await a.pong({ streams: 1, events: 1 });
+  await pongs(a, 3, { streams: 1, events: 1 });
+  assert.equal(w.transports.length, 1);
+  await pongs(a, 1, { streams: 1, events: 1 });
   await until(() => w.transports.length === 2, 'reconnect');
   w.leave();
 });
@@ -334,29 +339,24 @@ test('input the host stops reading moves to a new stream; if that sticks too, it
 test('input that is only slow, or a host busy typing, keeps its stream', async () => {
   const { w, a } = await withInput();
   for (let i = 0; i < 9; i++) w.send(move());
-  for (let read = 1; read < 4; read++) {
-    await a.pong({ streams: 1, events: read });
-    skew += 1500;
-  }
-  for (let i = 0; i < 3; i++) {
-    await a.pong({ streams: 1, events: 4, busy: true });
-    skew += 3000;
-  }
-  await a.pong({ streams: 1, events: 9 });
-  skew += 9000;
-  await a.pong({ streams: 1, events: 9 });
+  for (let read = 1; read < 5; read++) await pongs(a, 1, { streams: 1, events: read });
+  await pongs(a, 12, { streams: 1, events: 4, busy: true });
+  await pongs(a, 12, { streams: 1, events: 9 });
   assert.equal(a.uni.length, 1);
   w.leave();
 });
 
 test('stuck input moves on within a second, later on a slow link', async () => {
-  for (const [age, waits] of [[50, 950], [300, 1550]]) {
+  for (const [age, before, after] of [[50, [400, 400], 200], [300, [500, 500, 400], 200]]) {
     const { w, a } = await withInput();
     w.send(move());
-    skew += waits - 100 + age;
-    await a.pong({ streams: 1, events: 0, age });
+    skew += age;
+    for (const ms of before) {
+      skew += ms;
+      await a.pong({ streams: 1, events: 0, age });
+    }
     assert.equal(a.uni.length, 1, `${age} ms: too soon`);
-    skew += 100;
+    skew += after;
     await a.pong({ streams: 1, events: 0, age });
     await until(() => a.uni.length === 2, `${age} ms: new input stream`);
     w.leave();
@@ -367,10 +367,20 @@ test('pongs that are seconds old don\'t count against input sent since', async (
   const { w, a } = await withInput();
   skew += 20000;
   w.send(move());
-  for (let i = 0; i < 8; i++) {
-    skew += 1000;
-    await a.pong({ streams: 1, events: 0, age: 11000 });
-  }
+  await pongs(a, 16, { streams: 1, events: 0, age: 11000 });
   assert.equal(a.uni.length, 1);
+  w.leave();
+});
+
+test('a link that dropped out gets time to send lost input again', async () => {
+  const { w, a } = await withInput();
+  w.send(move());
+  await pongs(a, 1, { streams: 1, events: 0 });
+  skew += 1500;
+  await a.pong({ streams: 1, events: 0 });
+  await pongs(a, 3, { streams: 1, events: 0 });
+  assert.equal(a.uni.length, 1);
+  await pongs(a, 1, { streams: 1, events: 0 });
+  await until(() => a.uni.length === 2, 'new input stream');
   w.leave();
 });

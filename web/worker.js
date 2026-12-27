@@ -87,8 +87,9 @@ let attemptAt = 0; // when this attempt started
 let datagramWriter;
 let inputWriter;
 // The input stream in use: events sent on it, how many the host has read, since when the
-// next one has been waiting, and the streams the host had seen before this one.
-let input = { sent: 0, read: 0, waitingSince: 0, before: 0, replaced: false, failed: false };
+// next one has been waiting, when the last answered ping left, and the streams the host had
+// seen before this one.
+let input = { sent: 0, read: 0, waitingSince: 0, pingMs: undefined, dropped: false, before: 0, replaced: false, failed: false };
 let bench; // BenchProbe, when the page asked for it (bench/ only)
 let sawFrame = false; // this connection has drawn a picture
 let soundWaiting = false; // sound and the mic start after the first picture
@@ -834,7 +835,7 @@ function onPong(view) {
 }
 
 async function openInput(session, before = 0) {
-  input = { sent: 0, read: 0, waitingSince: performance.now(), before, replaced: before > 0, failed: false };
+  input = { sent: 0, read: 0, waitingSince: performance.now(), pingMs: undefined, dropped: false, before, replaced: before > 0, failed: false };
   inputWriter = undefined;
   const stream = await session.createUnidirectionalStream();
   if (transport !== session) return;
@@ -867,10 +868,15 @@ function checkInput(seen, pingMs, rtt) {
   const read = seen.streams > input.before ? seen.events : 0;
   const moved = read > input.read;
   input.read = Math.max(input.read, read);
-  if (moved) input.replaced = false;
-  if (moved || seen.busy) input.waitingSince = Math.max(input.waitingSince, pingMs);
+  if (moved) input.replaced = input.dropped = false;
+  // A pong missing before this one: the link dropped out, and lost input is still being sent
+  // again, so it gets the longest wait. (A stuck stream's pongs keep coming.)
+  const gap = pingMs - (input.pingMs ?? pingMs) > PING_INTERVAL_MS * 1.5;
+  input.pingMs = Math.max(input.pingMs ?? pingMs, pingMs);
+  if (gap) input.dropped = true;
+  if (moved || seen.busy || (gap && !input.replaced)) input.waitingSince = Math.max(input.waitingSince, pingMs);
   if (input.read >= input.sent) return;
-  const wait = input.replaced ? INPUT_STUCK_MAX_MS : Math.min(INPUT_STUCK_MAX_MS, Math.max(INPUT_STUCK_MS, rtt * INPUT_STUCK_RTTS));
+  const wait = input.replaced || input.dropped ? INPUT_STUCK_MAX_MS : Math.min(INPUT_STUCK_MAX_MS, Math.max(INPUT_STUCK_MS, rtt * INPUT_STUCK_RTTS));
   if (pingMs - input.waitingSince < wait) return;
   const state = { sent: input.sent, read: input.read, rtt: Math.round(rttMs) };
   if (input.replaced) {
