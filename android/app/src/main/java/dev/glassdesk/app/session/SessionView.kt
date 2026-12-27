@@ -67,6 +67,8 @@ class SessionView(context: Context, private val host: Host) : FrameLayout(contex
             gestures.trackpad = on
             invalidate()
         }
+    /** Fingers and wheels scroll the other way. */
+    var reverseScroll = false
     private val down = mutableSetOf<Int>()
     private val buttons = mutableSetOf<Int>()
     private val sayShown = Runnable {
@@ -178,8 +180,10 @@ class SessionView(context: Context, private val host: Host) : FrameLayout(contex
 
     override fun scroll(dx: Float, dy: Float) {
         val points = if (pointsWidth > 0) pointsWidth / (port.pictureWidth * port.zoom) else 1 / dp
-        host.pointer(SCROLL, 0, dx * points, dy * points)
+        scrollBy(dx * points, dy * points)
     }
+
+    private fun scrollBy(dx: Float, dy: Float) = if (reverseScroll) host.pointer(SCROLL, 0, -dx, -dy) else host.pointer(SCROLL, 0, dx, dy)
 
     private fun fingers(e: MotionEvent, but: Int = -1) =
         (0 until e.pointerCount).filter { it != but }.map { Gestures.Finger(e.getPointerId(it), e.getX(it), e.getY(it)) }
@@ -214,7 +218,7 @@ class SessionView(context: Context, private val host: Host) : FrameLayout(contex
             }
             MotionEvent.ACTION_BUTTON_RELEASE -> button(e)?.let { if (buttons.remove(it)) release(it) }
             MotionEvent.ACTION_CANCEL -> letGo()
-            MotionEvent.ACTION_SCROLL -> host.pointer(SCROLL, 0, e.getAxisValue(MotionEvent.AXIS_HSCROLL) * NOTCH, -e.getAxisValue(MotionEvent.AXIS_VSCROLL) * NOTCH)
+            MotionEvent.ACTION_SCROLL -> scrollBy(e.getAxisValue(MotionEvent.AXIS_HSCROLL) * NOTCH, -e.getAxisValue(MotionEvent.AXIS_VSCROLL) * NOTCH)
         }
         invalidate()
         return true
