@@ -545,7 +545,7 @@ struct Reached {
     #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
     named: bool,
     /// It says it has looks at its screen to give (`peek`).
-    #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+    #[cfg_attr(target_os = "android", allow(dead_code))]
     peek: bool,
 }
 
@@ -599,7 +599,7 @@ async fn connect(target: &Target) -> Result<Reached> {
 /// (base64, and none if it's still the one `have` names; no `have`: only the numbers). Null when
 /// it has none to give this device, which it isn't asked again until it's been opened. Never
 /// asks anyone for anything.
-#[cfg(target_os = "ios")]
+#[cfg(not(target_os = "android"))]
 pub async fn peek(target: &Target, have: Option<&str>) -> Result<Value> {
     let kept = super::prefs::load(&target.dns);
     let pass = super::prefs::pass(&target.dns);
@@ -739,7 +739,7 @@ async fn once(target: &Target, viewer: &Arc<Viewer>, rx: &mut mpsc::UnboundedRec
     let link = if pass.is_some() { None } else { target.link.clone() };
     let device = format!("Glass app on {}", crate::support::computer_name());
     // `cursor`: the pointer is this Mac's own, or drawn by the iOS app (no delay, none in the video).
-    let hello = json!({ "t": "hello", "token": token, "device": device, "codecs": codecs(), "cursor": cfg!(any(target_os = "macos", target_os = "ios")), "picture": cfg!(target_os = "ios"), "acks": true, "ua": UA, "link": link, "pass": pass,
+    let hello = json!({ "t": "hello", "token": token, "device": device, "codecs": codecs(), "cursor": cfg!(any(target_os = "macos", target_os = "ios")), "picture": cfg!(not(target_os = "android")), "acks": true, "ua": UA, "link": link, "pass": pass,
         // Nothing to show: on the same network, the person at that computer can let this one in.
         "ask": token.is_none() && link.is_none() && pass.is_none() && target.remote.is_none(),
         // From anywhere, with nothing to show: the owner's passkey can say yes to this secret.
@@ -882,6 +882,8 @@ async fn once(target: &Target, viewer: &Arc<Viewer>, rx: &mut mpsc::UnboundedRec
                             super::prefs::update(&target.dns, |m| m.pass = Some((p.to_string(), expires)));
                         }
                     }
+                    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                    "device" => super::devices::keep(&target.dns, &msg),
                     "codec" => viewer.live.lock().unwrap().codec = msg["codec"].as_str().unwrap_or_default().to_string(),
                     "bitrate" => viewer.live.lock().unwrap().target_mbps = msg["bps"].as_f64().unwrap_or(0.0) / 1e6,
                     "accountPasskey" => {

@@ -370,7 +370,7 @@ impl GlassApp {
 }
 
 /// What sets Glass up on another computer (the same one-liner as the website's).
-const INSTALL: &str = if cfg!(windows) { "irm glassdesk.dev/install.ps1 | iex" } else { "curl -fsSL glassdesk.dev | sh" };
+pub(super) const INSTALL: &str = if cfg!(windows) { "irm glassdesk.dev/install.ps1 | iex" } else { "curl -fsSL glassdesk.dev | sh" };
 /// How many computers heard on this network Home lists itself; the rest are on Machines.
 const NEARBY_SHOWN: usize = 3;
 

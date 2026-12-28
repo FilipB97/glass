@@ -47,6 +47,8 @@ pub mod prefs;
 #[cfg(target_os = "ios")]
 pub mod site;
 pub mod saved;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub mod devices;
 mod rtc;
 mod sharp;
 #[cfg(target_os = "ios")]
@@ -71,7 +73,9 @@ pub use net::{Target, codecs, reach, web_address};
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub use net::glass_at;
 #[cfg(target_os = "ios")]
-pub use net::{act, peek};
+pub use net::act;
+#[cfg(not(target_os = "android"))]
+pub use net::peek;
 #[cfg(windows)]
 pub fn winmf_report() -> String {
     winmf::report()
