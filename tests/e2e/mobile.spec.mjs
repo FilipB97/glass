@@ -810,3 +810,41 @@ it('re-entering fullscreen while a cancelled requestFullscreen or orientation lo
     await page.context().close();
   }
 });
+
+it('three fingers open Mission Control, and pinches go to the Mac in trackpad-only mode', async ({ browser, host }) => {
+  const page = await (await browser.newContext(phone)).newPage();
+  await page.goto(host.url());
+  await expectVideo(page);
+  await host.clearInput();
+  const three = (type, dy) => [0, 1, 2].map((i) => ({ type, id: i + 1, x: 60 + i * 40, y: 150 + dy }));
+  await fingers(page, [...three('pointerdown', 0), ...three('pointermove', -40), ...three('pointermove', -90), ...three('pointerup', -90)]);
+  await expect.poll(async () => (await host.input('keydown')).events.map((e) => e.keycode)).toEqual([59, 126]);
+  expect((await host.input('down')).events).toEqual([]);
+
+  await toolbarClick(page, 'btn-more');
+  await tapSheetSwitch(page, 'Trackpad and keyboard only');
+  await expect(page.locator('#pad-hint')).toBeVisible();
+  await host.clearInput();
+  const two = (type, d) => [{ type, id: 1, x: 150 - d, y: 100 }, { type, id: 2, x: 190 + d, y: 100 }];
+  await fingers(page, [...two('pointerdown', 0), ...two('pointermove', 30), ...two('pointermove', 60), ...two('pointerup', 60)]);
+  await expect.poll(async () => (await host.input('gesture')).events.map((e) => e.phase).at(-1)).toBe(4);
+  const pinch = (await host.input('gesture')).events;
+  expect(pinch[0]).toMatchObject({ kind: 0, phase: 1 });
+  expect(pinch.filter((e) => e.phase === 2).reduce((k, e) => k * (1 + e.value), 1)).toBeGreaterThan(1.5);
+});
+
+it('reverse scrolling is kept for this device', async ({ browser, host }) => {
+  const page = await (await browser.newContext(phone)).newPage();
+  await page.goto(host.url());
+  await expectVideo(page);
+  await toolbarClick(page, 'btn-more');
+  await tapSheetSwitch(page, 'Reverse scrolling');
+  await page.reload();
+  await expectVideo(page);
+  await host.clearInput();
+  const two = (type, dy) => [{ type, id: 1, x: 150, y: 170 + dy }, { type, id: 2, x: 190, y: 170 + dy }];
+  await fingers(page, [...two('pointerdown', 0), ...two('pointermove', -40), ...two('pointermove', -80), ...two('pointerup', -80)]);
+  // Fingers up would scroll down.
+  await expect.poll(async () => (await host.input('scroll')).events.length).toBeGreaterThan(0);
+  expect((await host.input('scroll')).events.every((e) => e.dy < 0)).toBe(true);
+});

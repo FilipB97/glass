@@ -48,6 +48,7 @@ const SHORTCUTS = [
 const TOKEN_KEY = 'glass.token';
 const RESOLUTION_KEY = 'glass.resolution'; // 'auto' (sized to this screen) or 'native'
 const SHARP_KEY = 'glass.sharp'; // '1': sharp text (for reading)
+const REVERSE_KEY = 'glass.reverseScroll'; // '1': scroll the other way
 const LOW_DATA_KEY = 'glass.lowData'; // '1': a smaller picture, for slow networks
 // Low data asks for this share of the screen's device pixels: about 40% of the pixels, with
 // text still readable (plain CSS pixels were too soft on a 3× phone).
@@ -405,6 +406,7 @@ const input = attachInput({
   },
   onResize: () => cursor.refresh(),
 });
+input.setReverseScroll(storage((x) => x.getItem(REVERSE_KEY)) === '1');
 // The host's pointer, drawn here rather than in the video (where the host supports it).
 const cursor = createCursor({
   screens,
@@ -545,6 +547,13 @@ const ui = createUI({
     onConnectionStatus('restarting');
   },
   onTerminal: () => terminal.toggle(),
+  reverseScroll: {
+    on: () => storage((s) => s.getItem(REVERSE_KEY)) === '1',
+    set: (on) => {
+      storage((s) => s.setItem(REVERSE_KEY, on ? '1' : '0'));
+      input.setReverseScroll(on);
+    },
+  },
   onTrackpad: () => setTrackpad(!trackpadOn, true),
   onPad: (on) => setPad(on, true),
   onExtend: (on) => setExtended(on),
@@ -1212,6 +1221,7 @@ function onControl(msg) {
       features = msg.features ?? {};
       inputAllowed = perms.input;
       keyBar?.connected(perms.input);
+      input.setGestures(perms.input && msg.features?.gestures);
       ui.setPerms(perms);
       chat.setAvailable(true);
       files.setAvailable(Boolean(msg.features?.browse));
@@ -2629,6 +2639,7 @@ function setPad(on, chosen = false) {
   if (padOn === on) return;
   padOn = on;
   document.body.classList.toggle('pad', on);
+  input.setBeside(on);
   if (on) {
     padWasTrackpad = trackpadOn;
     setTrackpad(true);
