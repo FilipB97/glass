@@ -35,6 +35,7 @@ jobs:
           (cd site && npm ci --no-audit --no-fund)
           node --test tests/site/site.test.mjs
           node --test tests/site/accounts.test.mjs
+          node --test tests/site/push.test.mjs
       - name: Deploy glassdesk.dev
         if: env.CLOUDFLARE_API_TOKEN != ''
         working-directory: site

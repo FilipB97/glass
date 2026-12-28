@@ -391,12 +391,15 @@ async function appToken(request, env) {
   return startAppSession(env, taken.account, taken.name);
 }
 
-/** The Android app, with the passkey itself: no browser, so no link to approve. */
+/**
+ * The Android and iOS apps, with the passkey itself: no browser, so no link to approve.
+ * (iOS names the site itself as the origin, for an app the site vouches for.)
+ */
 async function appSignIn(request, env, url) {
   const { name, ...cred } = await body(request);
   const clean = cleanName(name);
   if (!clean) throw new Refused('expected name');
-  const account = await checkSignIn(cred, env, url, androidOrigins(env));
+  const account = await checkSignIn(cred, env, url, [...androidOrigins(env), url.origin]);
   await roomForApp(env, account);
   return startAppSession(env, account, clean);
 }

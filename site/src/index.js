@@ -6,6 +6,8 @@
 
 import { accounts } from './accounts.js';
 import { assetLinks } from './android.js';
+import { appSiteAssociation } from './ios.js';
+import { push } from './push.js';
 import { trackGoal, withAgentLens } from './agentlens/index.ts';
 import { releaseInfo } from './releases.js';
 
@@ -70,8 +72,14 @@ async function route(request, env, ctx) {
   const account = await accounts(request, env, url);
   if (account) return account;
 
+  // Notifications on their way to the iPhone and iPad app (src/push.js).
+  const pushed = await push(request, env, url);
+  if (pushed) return pushed;
+
   // Android asks this before the app may use the site's passkeys (src/android.js).
   if (url.pathname === '/.well-known/assetlinks.json') return json(assetLinks(env));
+  // And iOS this (src/ios.js).
+  if (url.pathname === '/.well-known/apple-app-site-association') return json(appSiteAssociation(env));
 
   if (url.pathname === '/api/stats') return stats(request, env);
   // Your own visitor id, so `node stats.mjs --mark-me` can leave this machine out of the numbers.

@@ -542,7 +542,7 @@ test('a passkey signs the Android app in without a browser, and only that app', 
 
   // Another app, or a web page, answering here; the app's answer on the web's side.
   assert.equal((await appSignIn(key, { origin: 'android:apk-key-hash:AAAA' })).status, 400);
-  assert.equal((await appSignIn(key, { origin: BASE })).status, 400);
+  assert.equal((await appSignIn(key, { origin: 'https://evil.example' })).status, 400);
   assert.equal((await signIn(new Browser(), key, { origin: APP_ORIGIN })).status, 400);
   // For another site, tampered with, or on no account.
   assert.equal((await appSignIn(key, { rpId: 'evil.example' })).status, 400);
@@ -553,6 +553,21 @@ test('a passkey signs the Android app in without a browser, and only that app', 
   const answer = { name: 'Pixel', ...(await key.asserted(options, { origin: APP_ORIGIN })) };
   assert.equal((await appCall('/api/app/session', { method: 'POST', body: answer })).status, 200);
   assert.equal((await appCall('/api/app/session', { method: 'POST', body: answer })).status, 400);
+});
+
+// iOS names the site itself, and only lets an app the site vouches for ask.
+test('the site vouches for the iOS app, and a passkey signs it in', async () => {
+  const res = await fetch(`${BASE}/.well-known/apple-app-site-association`, { redirect: 'manual' });
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get('content-type'), /^application\/json/);
+  const said = await res.json();
+  assert.deepEqual(said.webcredentials.apps, ['CDCFVD58KG.dev.glassdesk.app']);
+  assert.deepEqual(said.applinks.details[0].appIDs, said.webcredentials.apps);
+
+  const { key, account } = await newAccount();
+  const { status, body } = await appSignIn(key, { userHandle: account, origin: BASE });
+  assert.equal(status, 200, JSON.stringify(body));
+  assert.deepEqual((await appCall('/api/app/computers', { token: body.token })).body, { computers: [] });
 });
 
 test('the Android app passes on an opening for its own computers, and nothing else', async () => {
