@@ -2,15 +2,19 @@
 
 What changed in each release of Glass. `glass update` (or the Glass app) installs the newest; every build is on [GitHub Releases](https://github.com/Ntarasiuk/glass/releases).
 
-## Unreleased
+## 0.28.0
+
+December 28, 2026
 
 ### iPhone and iPad app
 
+- **Glass for iPhone and iPad.** Your computer's screen, sound, files and terminal, with a trackpad, dictation, a widget, and Face ID to unlock your Mac. It's going into public testing with TestFlight. Update Glass on the computer to get everything in it.
 - **Notifications.** An agent needs you, someone asks to connect (Allow or Deny right from the notification), a message, activity, or a computer running low on disk space, even with Glass closed. Choose for each computer under … › Notifications. They're encrypted by the computer for your device alone: they pass through glassdesk.dev and Apple, and neither can read them. The computer needs this version of Glass too.
 - **Hear when a computer goes offline.** Off until you turn it on for that computer, under … › Notifications. It comes about four minutes after the computer went to sleep, shut down or lost its connection. Needs remote access on.
 
 ### Viewer
 
+- **See a computer's hardware.** Its temperature, drives, battery, displays and what's plugged in, under … › Hardware. Only for the computer's owner, and only to look at.
 - **Machines shows your computers, not lists of them.** Each is drawn as itself with its screen as it is now, how busy it is, and one click to open it. A computer you can reach several ways is there once.
 - **⌃↑ opens Mission Control on a Mac you're connected to, and ⌃← and ⌃→ change spaces.** So do Glass's own Mission Control button and three fingers on the iPhone app. macOS had been ignoring them. (Update Glass on that Mac.)
 - **When your mouse and keyboard stop getting through, they come back in about a second instead of two or more.** On a slow, congested connection, Glass also no longer mistakes late input for stuck input and reconnects. Thanks to @limchang for [testing it](https://github.com/Ntarasiuk/glass/issues/355).
