@@ -17,6 +17,7 @@ pub mod overlay;
 pub mod permissions;
 pub mod privacy;
 pub mod setup;
+pub mod tty;
 pub mod video;
 pub mod virtual_display;
 

@@ -74,7 +74,10 @@ impl Watch {
                     return;
                 }
                 // Accessibility waits on the focused app, which may be slow to answer.
-                let look = || takes_text().map(|on| (on, on && secret()));
+                let look = || {
+                    let prompt = password_prompt();
+                    takes_text().or(prompt.then_some(true)).map(|on| (on, prompt || (on && secret())))
+                };
                 let Ok(Some((on, secret))) = tokio::task::spawn_blocking(look).await else { continue };
                 let now = if secret { SECRET } else if on { YES } else { NO };
                 if watch.told.swap(now, Ordering::Relaxed) != now {
@@ -110,9 +113,18 @@ fn takes_text() -> Option<bool> {
     None
 }
 
+/// Whether a terminal is asking for a password, which no field says.
+fn password_prompt() -> bool {
+    #[cfg(target_os = "macos")]
+    if !crate::testmode::enabled() {
+        return crate::platform::tty::asks_for_password();
+    }
+    false
+}
+
 /// Whether what has the keyboard is a password field.
 fn secret() -> bool {
-    if crate::testmode::caret().is_some() {
+    if crate::testmode::enabled() {
         return crate::testmode::caret_secret();
     }
     #[cfg(target_os = "macos")]
