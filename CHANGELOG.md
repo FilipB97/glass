@@ -2,6 +2,18 @@
 
 What changed in each release of Glass. `glass update` (or the Glass app) installs the newest; every build is on [GitHub Releases](https://github.com/Ntarasiuk/glass/releases).
 
+## 0.29.0
+
+December 28, 2026
+
+### Viewer
+
+- **Dictation in the browser.** Hold the microphone button next to the keyboard, speak, and let go: what you said is typed on the computer. Tap twice to keep it on. It works in chat too, has an Undo, learns your own words, and never types into password fields. On a phone it's on the keyboard's row. Settings and history are under … › Dictation.
+- **Your Mac can do the listening.** With macOS 26 on the Mac, dictation works in Firefox, and Safari doesn't need its online service: your voice goes only to your own Mac, which keeps none of it. Chrome and Edge on a computer understand speech themselves. Only for the computer's owner. (Update Glass on that Mac.)
+- **A Mac trackpad's gestures, on a phone or tablet.** Three fingers up for Mission Control, down for the app's windows, sideways to change spaces, and scrolling that rolls on when you let go. As only a trackpad and keyboard, it also has pinch, rotate, smart zoom and look up.
+- **Reverse scrolling,** under …, for a computer that turns scrolling around itself.
+- **Hear when a computer is low on disk space,** in browsers with notifications on. It has its own switch.
+
 ## 0.28.0
 
 December 28, 2026
