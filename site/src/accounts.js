@@ -62,6 +62,7 @@ export async function accounts(request, env, url) {
       const open = path.match(/^\/api\/app\/computers\/([A-Za-z0-9_-]{22})\/open$/);
       if (open && method === 'POST') return await appOpen(request, env, open[1]);
       if (path === '/api/app/session' && method === 'DELETE') return await appSignOut(request, env);
+      if (path === '/api/app/account/delete' && method === 'POST') return await appDeleteAccount(request, env, url);
     } catch (e) {
       if (e instanceof Refused) return json({ error: e.message, ...e.extra }, e.status);
       throw e;
@@ -227,12 +228,26 @@ async function signOut(request, env) {
 async function deleteAccount(request, env) {
   const s = await session(request, env);
   if (!s) throw new Refused('Not signed in.', 401);
+  await forget(env, s.account);
+  return clearSession(json({ ok: true }));
+}
+
+/** From the app: its token only lists computers, so the passkey is asked for this too. */
+async function appDeleteAccount(request, env, url) {
+  const s = await appSession(request, env);
+  if (!s) throw new Refused('Not signed in.', 401);
+  const account = await checkSignIn(await body(request), env, url, [...androidOrigins(env), url.origin]);
+  if (account !== s.account) throw new Refused('That passkey belongs to another account.', 403);
+  await forget(env, account);
+  return json({ ok: true });
+}
+
+async function forget(env, account) {
   // Its open challenges too: one left over would make a new account with the same id.
-  await env.DB.batch(['passkeys', 'sessions', 'account_computers', 'account_policy', 'account_challenges', 'app_sessions', 'app_logins'].map((t) => env.DB.prepare(`DELETE FROM ${t} WHERE account = ?`).bind(s.account)).concat(
-    env.DB.prepare('DELETE FROM accounts WHERE id = ?').bind(s.account),
+  await env.DB.batch(['passkeys', 'sessions', 'account_computers', 'account_policy', 'account_challenges', 'app_sessions', 'app_logins'].map((t) => env.DB.prepare(`DELETE FROM ${t} WHERE account = ?`).bind(account)).concat(
+    env.DB.prepare('DELETE FROM accounts WHERE id = ?').bind(account),
     dropOrphanReports(env),
   ));
-  return clearSession(json({ ok: true }));
 }
 
 /** A host asks for a one-time code that adds it to whichever account uses it. */

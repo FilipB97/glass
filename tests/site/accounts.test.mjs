@@ -570,6 +570,28 @@ test('the site vouches for the iOS app, and a passkey signs it in', async () => 
   assert.deepEqual((await appCall('/api/app/computers', { token: body.token })).body, { computers: [] });
 });
 
+test('an account is deleted from the app only with its own passkey', async () => {
+  const { browser, key } = await newAccount();
+  const other = await newAccount();
+  await browser.call('/api/account/computers', { method: 'POST', body: { claim: (await (await hostKey()).claim()).code } });
+  const { token } = (await appSignIn(key)).body;
+  const remove = async (k, t = token) => {
+    const { body: options } = await appCall('/api/app/challenge', { method: 'POST', body: {} });
+    return (await appCall('/api/app/account/delete', { method: 'POST', token: t, body: await k.asserted(options, { origin: APP_ORIGIN }) })).status;
+  };
+  assert.equal((await appCall('/api/app/account/delete', { method: 'POST', token, body: {} })).status, 400);
+  assert.equal(await remove(other.key), 403);
+  assert.equal(await remove(key, 'x'.repeat(43)), 401);
+  assert.equal((await appCall('/api/app/computers', { token })).body.computers.length, 1);
+
+  assert.equal(await remove(key), 200);
+  assert.equal((await appCall('/api/app/computers', { token })).status, 401);
+  assert.equal((await appSignIn(key)).body.unknown, true);
+  assert.equal((await browser.call('/api/account/computers')).status, 401);
+  // The other one is as it was.
+  assert.equal((await appSignIn(other.key)).status, 200);
+});
+
 test('the Android app passes on an opening for its own computers, and nothing else', async () => {
   const host = await hostKey();
   const { browser, key } = await newAccount();
