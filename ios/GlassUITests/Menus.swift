@@ -13,7 +13,8 @@ extension XCUIApplication {
             for _ in 0..<8 where !(line.exists && line.isHittable) {
                 // (At the right on an iPad and sideways, where the menu is.)
                 let x = frame.width > 600 ? 0.85 : 0.6
-                coordinate(withNormalizedOffset: CGVector(dx: x, dy: 0.45)).press(forDuration: 0.05, thenDragTo: coordinate(withNormalizedOffset: CGVector(dx: x, dy: 0.2)))
+                // From well inside it: it can end above the middle, and a touch outside closes it.
+                coordinate(withNormalizedOffset: CGVector(dx: x, dy: 0.33)).press(forDuration: 0.05, thenDragTo: coordinate(withNormalizedOffset: CGVector(dx: x, dy: 0.1)))
                 sleep(1)
             }
             XCTAssert(line.exists, "\(name) isn't in the menu")

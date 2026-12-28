@@ -7,6 +7,8 @@ final class NotificationTools: SessionTool {
     /// The computer's key, if it can send to this app. (Computers before 0.28 only know browsers.)
     private(set) var host: String?
     private(set) var owner = false
+    /// It can have this device told when it's gone.
+    private(set) var tellsOffline = false
     /// Being turned on.
     private(set) var working = false
     /// Why it didn't work.
@@ -26,6 +28,7 @@ final class NotificationTools: SessionTool {
     func connected(_ welcome: Abilities) {
         host = welcome.has("push_app") ? welcome.push : nil
         owner = welcome.perms.owner
+        tellsOffline = welcome.has("push_offline")
         // It may not know this device any more, or by another address.
         guard let host, correspondent != nil else { return }
         seen()
@@ -80,7 +83,7 @@ final class NotificationTools: SessionTool {
         guard let to = c.endpoint else { return }
         session.control(["t": "pushSubscribe", "subscription": [
             "endpoint": to, "p256dh": c.publicKey.base64URL, "auth": c.auth.base64URL, "url": "",
-            "kinds": ["chat": c.kinds.chat, "asks": c.kinds.asks, "activity": c.kinds.activity, "computer": c.kinds.computer],
+            "kinds": ["chat": c.kinds.chat, "asks": c.kinds.asks, "activity": c.kinds.activity, "computer": c.kinds.computer, "offline": c.kinds.offline],
         ] as [String: Any]])
     }
 
@@ -163,6 +166,7 @@ struct NotificationsSheet: View {
                         if tool.owner {
                             choice("Activity", "Who joined, agents done, updates", "clock", \.activity, kinds)
                             choice("Low disk space", "When its disk is almost full", "internaldrive", \.computer, kinds)
+                            if tool.tellsOffline { choice("Goes offline", "When it sleeps, shuts down or loses its connection", "powersleep", \.offline, kinds) }
                         }
                     } header: { Text("From \(tool.name)") } footer: {
                         Text("Only this device can read them. They pass through glassdesk.dev and Apple encrypted.")

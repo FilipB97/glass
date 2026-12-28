@@ -175,14 +175,15 @@ final class OutsideUITests: XCTestCase {
         let widget = try onTheHomeScreen()
         XCTAssert(widget.debugDescription.contains("Online"), widget.debugDescription)
         // Looks again from there: Glass stays closed.
-        let again = widget.buttons["Refresh"]
+        let again = home.buttons["Refresh"].firstMatch
         XCTAssert(again.waitForExistence(timeout: 5), widget.debugDescription)
         try await refresh(again)
         XCTAssertNotEqual(app.state, .runningForeground)
         sleep(3)
         // (The Home Screen can miss a touch while it draws itself anew.)
+        // (Found anew each time: an iPad's Dock changes with what was open, and the icons' order with it.)
         for _ in 0..<3 {
-            touch(widget)
+            touch(try onTheHomeScreen())
             if app.wait(for: .runningForeground, timeout: 6) { break }
         }
         let opened = app.buttons["Disconnect"].firstMatch.waitForExistence(timeout: 25)

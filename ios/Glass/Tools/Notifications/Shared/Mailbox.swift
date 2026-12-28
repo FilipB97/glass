@@ -9,7 +9,7 @@ import UserNotifications
 /// Each computer gets a key pair of its own, so what opens a message also says who sent it.
 nonisolated struct Correspondent: Codable, Equatable, Sendable {
     struct Kinds: Codable, Equatable, Sendable {
-        var chat = true, asks = true, activity = false, computer = true
+        var chat = true, asks = true, activity = false, computer = true, offline = false
     }
     /// The computer's own public key (VAPID): the same however it's reached.
     let host: String
@@ -52,6 +52,18 @@ nonisolated struct Correspondent: Codable, Equatable, Sendable {
               // The end of the last record, then only padding.
               let end = plain.lastIndex(where: { $0 != 0 }), plain[end] == 2 else { return nil }
         return plain[..<end]
+    }
+}
+
+nonisolated extension Correspondent.Kinds {
+    /// Those kept by an earlier version don't have the newer ones.
+    init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        chat = try c.decodeIfPresent(Bool.self, forKey: .chat) ?? chat
+        asks = try c.decodeIfPresent(Bool.self, forKey: .asks) ?? asks
+        activity = try c.decodeIfPresent(Bool.self, forKey: .activity) ?? activity
+        computer = try c.decodeIfPresent(Bool.self, forKey: .computer) ?? computer
+        offline = try c.decodeIfPresent(Bool.self, forKey: .offline) ?? offline
     }
 }
 

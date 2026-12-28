@@ -108,7 +108,7 @@ final class NotificationsUITests: XCTestCase {
             openSheet(more)
             if name == "sideways" { XCUIDevice.shared.orientation = .landscapeLeft; sleep(2) }
             turnOn()
-            let last = app.switches.matching(NSPredicate(format: "label BEGINSWITH 'Low disk space'")).firstMatch
+            let last = app.switches.matching(NSPredicate(format: "label BEGINSWITH 'Goes offline'")).firstMatch
             sleep(2)
             shoot(name)
             func seen() -> Bool { last.exists && last.frame.maxY <= min(app.frame.maxY, app.collectionViews.firstMatch.frame.maxY) }

@@ -7,6 +7,17 @@ import UserNotifications
 /// What the notification extension does with a message, and what the app tells a computer.
 /// (Its code is the app's too: `Tools/Notifications/Shared`.)
 @Suite(.serialized) struct NotificationsTests {
+    @Test func whatAnEarlierVersionKeptStillLoads() throws {
+        var c = Correspondent(host: "h", id: "i", name: "Studio")
+        c.kinds.computer = false
+        c.kinds.offline = true
+        #expect(try JSONDecoder().decode(Correspondent.self, from: JSONEncoder().encode(c)) == c)
+        var old = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(c)) as? [String: Any])
+        old["kinds"] = ["chat": true, "asks": true, "activity": true, "computer": false]
+        let read = try JSONDecoder().decode(Correspondent.self, from: JSONSerialization.data(withJSONObject: old))
+        #expect(read.kinds.activity && !read.kinds.computer && !read.kinds.offline)
+    }
+
     /// RFC 8291, appendix A: the same message push.rs checks its encryption against.
     @Test func opensTheStandardsExample() throws {
         var c = Correspondent(host: "h", id: "i", name: "Studio")
