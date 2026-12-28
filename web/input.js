@@ -1246,6 +1246,23 @@ export function attachInput({
     },
     /** Presses keys in order and releases them in reverse, e.g. [Cmd, Tab]. */
     sendCombo,
+    /** Words that were spoken: as they are, whatever keys are held here. */
+    write(text) {
+      releaseAllKeys();
+      text.split('\n').forEach((line, i) => {
+        if (i) tapKey(MAC_KEYCODES.Enter, false);
+        for (const bytes of textEvents(line)) send(Input.TEXT, { bytes });
+      });
+    },
+    undo: () => sendCombo([macHost ? MAC_KEYCODES.MetaLeft : MAC_KEYCODES.ControlLeft, MAC_KEYCODES.KeyZ]),
+    /** A modifier that was held back here (dictation's), after all. */
+    holdKey(code, down) {
+      const keycode = MAC_KEYCODES[codeOf({ code })];
+      if (keycode === undefined || down === heldKeys.has(keycode)) return;
+      if (down) heldKeys.add(keycode);
+      else heldKeys.delete(keycode);
+      send(down ? Input.KEY_DOWN : Input.KEY_UP, { keycode });
+    },
     /** The streamed displays (index = stream), for their size in desktop points. */
     setStreams(streams) {
       pointsWidths.length = 0;

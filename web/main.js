@@ -29,6 +29,7 @@ import { createFiles } from './files.js';
 import { createCursor } from './cursor.js';
 import { createKeyBar } from './keybar.js';
 import { createViewerKeys } from './viewer-keys.js';
+import { createDictation } from './dictation.js';
 import { createUnlock } from './unlock.js';
 
 // Shortcuts iPadOS keeps for itself (no web page or app can capture them), sent as one tap.
@@ -477,7 +478,47 @@ function setLowData(on) {
   log('info', `low data ${on ? 'on' : 'off'}`);
 }
 
-const keyBar = mobile ? createKeyBar({ keySink: document.getElementById('keys'), screens, sendCombo: (keys) => input.sendCombo(keys), K, storage, watch: (on) => control({ t: 'watchTextFocus', on }), onKeyboard: (area) => input.setVisible(area) }) : null;
+// Dictation: a button on the keyboard's row, one in the toolbar, and in the chat boxes.
+const dictation = createDictation({
+  control,
+  input,
+  log,
+  storage,
+  toast: (o) => ui.toast(o),
+  computer: () => computerName ?? machineName(currentHost),
+  // Phones have one microphone to give.
+  busy: () => (mobile && (micStream || micStarting) ? 'Turn your microphone off first: the computer is using it' : undefined),
+  unwatch: () => (keyBar ? keyBar.watch() : control({ t: 'watchTextFocus', on: false })),
+  onListening: (on) => {
+    listening = on;
+    setAudioSession();
+    if (soundGain) soundGain.gain.value = on ? 0 : 1;
+  },
+});
+function dictateButton() {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'dictate';
+  b.title = 'Dictate: hold and speak';
+  b.setAttribute('aria-label', 'Dictate');
+  b.innerHTML = dictation.icon;
+  return b;
+}
+let keyDictate;
+if (dictation.supported) {
+  keyDictate = dictateButton();
+  dictation.attach(keyDictate);
+  const button = document.getElementById('btn-dictate');
+  button.innerHTML = dictation.icon;
+  dictation.attach(button);
+  for (const [form, field] of [['chats-compose', 'textarea']]) {
+    const beside = document.getElementById(form);
+    const b = dictateButton();
+    beside.querySelector(field).after(b);
+    dictation.attach(b, () => ({ field: beside.querySelector(field) }));
+  }
+}
+const keyBar = mobile ? createKeyBar({ keySink: document.getElementById('keys'), screens, sendCombo: (keys) => input.sendCombo(keys), K, storage, watch: (on) => control({ t: 'watchTextFocus', on }), onKeyboard: (area) => input.setVisible(area), dictate: keyDictate }) : null;
 
 const ui = createUI({
   onOpenMachines: loadMachines,
@@ -547,6 +588,7 @@ const ui = createUI({
     onConnectionStatus('restarting');
   },
   onTerminal: () => terminal.toggle(),
+  onDictation: dictation.supported ? () => dictation.openSettings() : null,
   reverseScroll: {
     on: () => storage((s) => s.getItem(REVERSE_KEY)) === '1',
     set: (on) => {
@@ -724,6 +766,12 @@ const files = createFiles({
       ? `${location.origin}/files/raw?t=${encodeURIComponent(ticket)}&path=${encodeURIComponent(path)}`
       : undefined,
 });
+if (dictation.supported) {
+  const field = document.querySelector('.chat-form input');
+  const b = dictateButton();
+  field.closest('ui-input').after(b);
+  dictation.attach(b, () => ({ field }));
+}
 
 const push = createPush({
   control,
@@ -1221,6 +1269,9 @@ function onControl(msg) {
       features = msg.features ?? {};
       inputAllowed = perms.input;
       keyBar?.connected(perms.input);
+      dictation.connected(perms.input);
+      keyBar?.setDictate(perms.input);
+      document.getElementById('btn-dictate').classList.toggle('hidden', !dictation.supported || !perms.input);
       input.setGestures(perms.input && msg.features?.gestures);
       ui.setPerms(perms);
       chat.setAvailable(true);
@@ -1386,6 +1437,7 @@ function onControl(msg) {
       break;
     case 'textFocus':
       keyBar?.textFocus(msg.on);
+      dictation.focus(msg.secret);
       break;
     case 'privacy':
       ui.setPrivacyOn(msg.on);
@@ -1571,6 +1623,7 @@ function onConnectionStatus(text) {
     thumbs.setConnected(false);
     device.setConnected(false);
     unlock.reset();
+    dictation.disconnected();
   }
   const name = machineName(currentHost);
   // Restarting: the connection drops and retries for a while; that's expected.
@@ -2105,15 +2158,23 @@ function toggleAudio() {
 // on, but not a media stream's, which it takes for the other end of a call (WebKit 236219).
 // So the sound goes out as one for as long as the microphone is on.
 const quietWithMic = mobile && !/Android/.test(navigator.userAgent);
+let soundGain; // between the worklet and what plays it: silent while dictating, or it's heard too
+let listening = false; // dictation has the microphone
 let callSound; // { out, element }, once it's been needed
 function routeSound() {
   if (!audioNode) return;
   const context = audioContext;
   const asStream = quietWithMic && Boolean(micStream);
   audioNode.disconnect();
+  if (soundGain?.context !== context) {
+    soundGain = context.createGain();
+    soundGain.gain.value = listening ? 0 : 1;
+  }
+  soundGain.disconnect();
+  audioNode.connect(soundGain);
   if (!asStream) {
     callSound?.element.pause();
-    audioNode.connect(context.destination);
+    soundGain.connect(context.destination);
     return;
   }
   if (!callSound) {
@@ -2122,7 +2183,7 @@ function routeSound() {
     element.srcObject = out.stream;
     callSound = { out, element };
   }
-  audioNode.connect(callSound.out);
+  soundGain.connect(callSound.out);
   // Turning the microphone on can interrupt the context.
   if (audioOn && context.state !== 'running') context.resume().catch(() => {});
   callSound.element.play().then(
@@ -2130,8 +2191,8 @@ function routeSound() {
     (e) => {
       if (!micStream || context !== audioContext) return; // hung up meanwhile
       log('warn', `sound can't play as a call: ${e.message ?? e}`);
-      audioNode.disconnect();
-      audioNode.connect(context.destination);
+      soundGain.disconnect();
+      soundGain.connect(context.destination);
     },
   );
 }
@@ -2205,7 +2266,7 @@ async function startMic() {
 
 // Safari (iOS/iPadOS): 'playback' keeps the Mac's sound audible in silent mode but blocks
 // the microphone; while the mic is on it needs 'play-and-record'. Set before each start.
-function setAudioSession(playing = Boolean(audioContext), recording = Boolean(micStream)) {
+function setAudioSession(playing = Boolean(audioContext), recording = Boolean(micStream || listening)) {
   if (!navigator.audioSession) return;
   navigator.audioSession.type = recording ? 'play-and-record' : playing ? 'playback' : 'auto';
 }
