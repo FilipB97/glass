@@ -6,6 +6,10 @@
 //! Authorization code flow with PKCE. The state, nonce and code verifier ride in a
 //! short-lived cookie signed with a key derived from the access token. The ID token is
 //! checked (RS256 or ES256) against the provider's published keys.
+//!
+//! An app signs in through the same pages (`/sso/start?app=<challenge>`), and gets a code back
+//! at its own address instead of the pass: another app could be listening there. Only whoever
+//! made the challenge can trade the code for the pass (`POST /sso/app`), once, and soon.
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -25,6 +29,12 @@ const COOKIE: &str = "glass_sso";
 const FLOW_TTL: u64 = 600;
 /// Clock skew allowed on `exp`.
 const SKEW: u64 = 60;
+/// How long an app has to trade its code for the pass.
+const APP_CODE_TTL: Duration = Duration::from_secs(60);
+/// Codes waiting to be traded, at most.
+const APP_CODES: usize = 100;
+/// Where the app hears that the sign-in is done.
+const APP_ADDRESS: &str = "web+glass://sso";
 const DISCOVERY_TTL: Duration = Duration::from_secs(3600);
 
 /// SSO as configured; `None` when it's off (issuer, client id or secret missing).
@@ -51,13 +61,19 @@ fn config() -> Option<Config> {
 
 /// Whether the sign-in screen should offer SSO.
 pub fn enabled() -> bool {
-    config().is_some()
+    config().is_some() || fake().is_some()
+}
+
+/// Tests: the account a sign-in is for, without a provider.
+fn fake() -> Option<String> {
+    crate::testmode::sso_account()
 }
 
 pub fn routes() -> axum::Router {
     axum::Router::new()
         .route("/sso/start", get(start))
         .route("/sso/callback", get(callback))
+        .route("/sso/app", axum::routing::post(app_pass))
 }
 
 // ---- Provider metadata ----
@@ -190,7 +206,20 @@ fn redirect_uri(headers: &HeaderMap) -> Option<String> {
     Some(format!("{scheme}://{host}/sso/callback"))
 }
 
-async fn start(headers: HeaderMap) -> Response {
+#[derive(Deserialize)]
+struct StartQuery {
+    /// An app is signing in: its challenge (`pkce_challenge` of a secret it keeps).
+    app: Option<String>,
+}
+
+async fn start(headers: HeaderMap, Query(q): Query<StartQuery>) -> Response {
+    let app = q.app.unwrap_or_default();
+    if !app.is_empty() && !is_challenge(&app) {
+        return page(StatusCode::BAD_REQUEST, "Sign-in didn't work. Try again from the app.");
+    }
+    if let Some(email) = fake() {
+        return signed_in(email, &app);
+    }
     let Some(cfg) = config() else {
         return page(StatusCode::NOT_FOUND, "Single sign-on isn't set up on this computer.");
     };
@@ -207,7 +236,7 @@ async fn start(headers: HeaderMap) -> Response {
     let (Ok(state), Ok(nonce), Ok(verifier)) = (random(16), random(16), random(32)) else {
         return page(StatusCode::INTERNAL_SERVER_ERROR, "Sign-in didn't work. Try again.");
     };
-    let Some(cookie) = flow_cookie(&state, &nonce, &verifier, crate::access::now() + FLOW_TTL) else {
+    let Some(cookie) = flow_cookie(&state, &nonce, &verifier, &app, crate::access::now() + FLOW_TTL) else {
         return page(StatusCode::INTERNAL_SERVER_ERROR, "Sign-in didn't work. Try again.");
     };
     let sep = if d.authorization_endpoint.contains('?') { '&' } else { '?' };
@@ -245,57 +274,120 @@ async fn callback(headers: HeaderMap, Query(q): Query<CallbackQuery>) -> Respons
         return page(StatusCode::FORBIDDEN, "Sign-in was cancelled.");
     }
     match finish(&cfg, &headers, q).await {
-        Ok((email, granted)) => {
-            info!("sso: {email} signed in ({})", granted.scope.describe());
-            crate::connlog::append(&crate::connlog::Entry {
-                start: crate::access::now(),
-                secs: 0,
-                device: email.clone(),
-                how: "sso".into(),
-                remote: false,
-                peer: String::new(),
-                detail: format!("sso {email}"),
-            });
-            let mut r = StatusCode::FOUND.into_response();
-            let to = format!("/#p={}&e={}", granted.pass, granted.expires);
-            if let Ok(v) = HeaderValue::from_str(&to) {
-                r.headers_mut().insert(header::LOCATION, v);
-            }
-            // The flow cookie is spent.
-            r.headers_mut().insert(
-                header::SET_COOKIE,
-                HeaderValue::from_static("glass_sso=; Path=/sso; HttpOnly; Max-Age=0"),
-            );
-            r
-        }
-        Err(Refusal::NotAllowed(email)) => {
-            warn!("sso: {email} isn't on the allow-list");
-            page(StatusCode::FORBIDDEN, "That account isn't allowed to use this computer.")
-        }
-        Err(Refusal::Failed(e)) => {
+        Ok((email, app)) => signed_in(email, &app),
+        Err(e) => {
             warn!("sso: {e:#}");
             page(StatusCode::FORBIDDEN, "Sign-in didn't work. Go back and try again.")
         }
     }
 }
 
-enum Refusal {
-    NotAllowed(String),
-    Failed(anyhow::Error),
+/// The provider says who it is: on with the pass their account gets, or, for an app, with a
+/// code it can trade for one.
+fn signed_in(email: String, app: &str) -> Response {
+    let to = if app.is_empty() {
+        match pass_for(&email) {
+            Ok(granted) => format!("/#p={}&e={}", granted.pass, granted.expires),
+            Err((status, msg)) => return page(status, msg),
+        }
+    } else {
+        let Ok(code) = random(32) else {
+            return page(StatusCode::INTERNAL_SERVER_ERROR, "Sign-in didn't work. Try again.");
+        };
+        let mut codes = CODES.lock().unwrap();
+        codes.retain(|c| c.made.elapsed() < APP_CODE_TTL);
+        if codes.len() >= APP_CODES {
+            codes.remove(0);
+        }
+        codes.push(AppCode { code: code.clone(), challenge: app.into(), email, made: Instant::now() });
+        format!("{APP_ADDRESS}?code={code}")
+    };
+    let mut r = StatusCode::FOUND.into_response();
+    if let Ok(v) = HeaderValue::from_str(&to) {
+        r.headers_mut().insert(header::LOCATION, v);
+    }
+    // The flow cookie is spent.
+    r.headers_mut().insert(
+        header::SET_COOKIE,
+        HeaderValue::from_static("glass_sso=; Path=/sso; HttpOnly; Max-Age=0"),
+    );
+    r
 }
 
-impl From<anyhow::Error> for Refusal {
-    fn from(e: anyhow::Error) -> Self {
-        Self::Failed(e)
+/// The access rules (glass acl, or oidc-allow) and the SCIM directory decide what the
+/// account gets, if anything.
+fn pass_for(email: &str) -> std::result::Result<crate::access::Granted, (StatusCode, &'static str)> {
+    let person = crate::ldap::Person {
+        email: email.to_string(),
+        groups: Vec::new(),
+    };
+    match crate::ldap::grant(&person) {
+        Ok(Some(granted)) => {
+            info!("sso: {email} signed in ({})", granted.scope.describe());
+            crate::connlog::append(&crate::connlog::Entry {
+                start: crate::access::now(),
+                secs: 0,
+                device: email.to_string(),
+                how: "sso".into(),
+                remote: false,
+                peer: String::new(),
+                detail: format!("sso {email}"),
+            });
+            Ok(granted)
+        }
+        Ok(None) => {
+            warn!("sso: {email} isn't on the allow-list");
+            Err((StatusCode::FORBIDDEN, "That account isn't allowed to use this computer."))
+        }
+        Err(e) => {
+            warn!("sso: {e:#}");
+            Err((StatusCode::FORBIDDEN, "Sign-in didn't work. Go back and try again."))
+        }
     }
 }
 
-async fn finish(cfg: &Config, headers: &HeaderMap, q: CallbackQuery) -> std::result::Result<(String, crate::access::Granted), Refusal> {
+struct AppCode {
+    code: String,
+    challenge: String,
+    email: String,
+    made: Instant,
+}
+
+static CODES: Mutex<Vec<AppCode>> = Mutex::new(Vec::new());
+
+#[derive(Deserialize)]
+struct Trade {
+    code: String,
+    verifier: String,
+}
+
+/// `POST /sso/app {code, verifier}` → `{pass, expires}`.
+async fn app_pass(axum::Json(t): axum::Json<Trade>) -> Response {
+    let refuse = |status: StatusCode, msg: &str| (status, axum::Json(serde_json::json!({ "error": msg }))).into_response();
+    let Some(email) = trade(&mut CODES.lock().unwrap(), &t) else {
+        return refuse(StatusCode::FORBIDDEN, "Sign-in didn't work. Try again.");
+    };
+    match pass_for(&email) {
+        Ok(g) => axum::Json(serde_json::json!({ "pass": g.pass, "expires": g.expires })).into_response(),
+        Err((status, msg)) => refuse(status, msg),
+    }
+}
+
+/// Whose code it is, if the one trading it is the one it was made for. Right or wrong, a code
+/// is tried once.
+fn trade(codes: &mut Vec<AppCode>, t: &Trade) -> Option<String> {
+    let at = codes.iter().position(|c| crate::control::token_matches(&t.code, &c.code))?;
+    let c = codes.remove(at);
+    (c.made.elapsed() < APP_CODE_TTL && crate::control::token_matches(&pkce_challenge(&t.verifier), &c.challenge)).then_some(c.email)
+}
+
+/// Who signed in, and the challenge of the app that asked, if one did.
+async fn finish(cfg: &Config, headers: &HeaderMap, q: CallbackQuery) -> Result<(String, String)> {
     let (code, state) = q.code.zip(q.state).context("no code in the callback")?;
     let cookie = cookie(headers).context("no sign-in in progress (cookie missing)")?;
     let flow = check_flow_cookie(&cookie, crate::access::now()).context("bad or expired sign-in cookie")?;
     if !crate::control::token_matches(&flow.state, &state) {
-        return Err(anyhow::anyhow!("state mismatch").into());
+        bail!("state mismatch");
     }
     let redirect = redirect_uri(headers).context("no host")?;
     let d = discovery(&cfg.issuer).await?;
@@ -320,16 +412,7 @@ async fn finish(cfg: &Config, headers: &HeaderMap, q: CallbackQuery) -> std::res
     let kid = header_of(&id_token).ok().and_then(|h| h.kid);
     let jwks = keys(&d.jwks_uri, kid.as_deref()).await?;
     let claims = verify_id_token(&id_token, &jwks, &d.issuer, &cfg.client_id, &flow.nonce, crate::access::now())?;
-    let email = claims.email.to_ascii_lowercase();
-    // The access rules (glass acl, or oidc-allow) and the SCIM directory decide.
-    let person = crate::ldap::Person {
-        email: email.clone(),
-        groups: Vec::new(),
-    };
-    match crate::ldap::grant(&person)? {
-        Some(granted) => Ok((email, granted)),
-        None => Err(Refusal::NotAllowed(email)),
-    }
+    Ok((claims.email.to_ascii_lowercase(), flow.app))
 }
 
 /// A short plain page for errors (no details: those go to the host log).
@@ -368,6 +451,10 @@ pub fn pkce_challenge(verifier: &str) -> String {
     b64url(ring::digest::digest(&ring::digest::SHA256, verifier.as_bytes()).as_ref())
 }
 
+fn is_challenge(s: &str) -> bool {
+    s.len() == 43 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
 
 /// Key for the flow cookie: derived from the access token, so a token reset voids it.
 fn flow_key() -> Option<ring::hmac::Key> {
@@ -376,12 +463,12 @@ fn flow_key() -> Option<ring::hmac::Key> {
     Some(ring::hmac::Key::new(ring::hmac::HMAC_SHA256, format!("glass sso {token}").as_bytes()))
 }
 
-fn flow_cookie(state: &str, nonce: &str, verifier: &str, expires: u64) -> Option<String> {
-    Some(sign_flow(&flow_key()?, state, nonce, verifier, expires))
+fn flow_cookie(state: &str, nonce: &str, verifier: &str, app: &str, expires: u64) -> Option<String> {
+    Some(sign_flow(&flow_key()?, state, nonce, verifier, app, expires))
 }
 
-fn sign_flow(key: &ring::hmac::Key, state: &str, nonce: &str, verifier: &str, expires: u64) -> String {
-    let body = format!("{state}.{nonce}.{verifier}.{expires}");
+fn sign_flow(key: &ring::hmac::Key, state: &str, nonce: &str, verifier: &str, app: &str, expires: u64) -> String {
+    let body = format!("{state}.{nonce}.{verifier}.{app}.{expires}");
     let tag = ring::hmac::sign(key, body.as_bytes());
     format!("{body}.{}", b64url(tag.as_ref()))
 }
@@ -390,6 +477,8 @@ struct Flow {
     state: String,
     nonce: String,
     verifier: String,
+    /// The app's challenge; empty for a browser.
+    app: String,
 }
 
 fn check_flow_cookie(cookie: &str, now: u64) -> Option<Flow> {
@@ -400,11 +489,12 @@ fn check_flow(key: &ring::hmac::Key, cookie: &str, now: u64) -> Option<Flow> {
     let (body, tag) = cookie.rsplit_once('.')?;
     ring::hmac::verify(key, body.as_bytes(), &b64url_decode(tag)?).ok()?;
     let parts: Vec<&str> = body.split('.').collect();
-    let [state, nonce, verifier, expires] = parts[..] else { return None };
+    let [state, nonce, verifier, app, expires] = parts[..] else { return None };
     (expires.parse::<u64>().ok()? > now).then(|| Flow {
         state: state.into(),
         nonce: nonce.into(),
         verifier: verifier.into(),
+        app: app.into(),
     })
 }
 
@@ -611,9 +701,26 @@ mod tests {
     }
 
     #[test]
+    fn a_code_is_only_good_once_and_for_the_app_that_asked() {
+        let made = |code: &str| AppCode { code: code.into(), challenge: pkce_challenge("secret"), email: "ana@example.com".into(), made: Instant::now() };
+        let t = |code: &str, verifier: &str| Trade { code: code.into(), verifier: verifier.into() };
+        assert!(is_challenge(&pkce_challenge("secret")) && !is_challenge("short") && !is_challenge(&".".repeat(43)));
+        let mut codes = vec![made("one"), made("two")];
+        assert_eq!(trade(&mut codes, &t("three", "secret")), None);
+        assert_eq!(trade(&mut codes, &t("one", "guess")), None);
+        assert_eq!(trade(&mut codes, &t("one", "secret")), None, "tried once already");
+        assert_eq!(trade(&mut codes, &t("two", "secret")).as_deref(), Some("ana@example.com"));
+        assert!(codes.is_empty());
+        if let Some(long_ago) = Instant::now().checked_sub(APP_CODE_TTL) {
+            codes.push(AppCode { made: long_ago, ..made("late") });
+            assert_eq!(trade(&mut codes, &t("late", "secret")), None);
+        }
+    }
+
+    #[test]
     fn flow_cookie_is_signed_and_expires() {
         let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, b"k");
-        let c = sign_flow(&key, "s", "n", "v", 100);
+        let c = sign_flow(&key, "s", "n", "v", "a", 100);
         let f = check_flow(&key, &c, 50).unwrap();
         assert_eq!((f.state.as_str(), f.nonce.as_str(), f.verifier.as_str()), ("s", "n", "v"));
         assert!(check_flow(&key, &c, 100).is_none(), "expired");

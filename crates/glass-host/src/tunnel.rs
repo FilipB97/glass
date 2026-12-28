@@ -34,19 +34,7 @@ pub enum ClientTunnel {
     Close { id: u64 },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "op", rename_all = "camelCase")]
-pub enum ServerTunnel {
-    Opened { id: u64 },
-    /// Bytes from it, base64.
-    Data { id: u64, data: String },
-    /// This side closed (or never connected: `error` says why).
-    Closed {
-        id: u64,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        error: Option<String>,
-    },
-}
+pub use crate::wire::ServerTunnel;
 
 /// A session's open tunnels; they close with it.
 #[derive(Default)]
@@ -141,9 +129,10 @@ mod tests {
         assert!(matches!(next().await, ServerTunnel::Closed { id: 1, error: None }));
 
         // Nothing listening there.
-        let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        // (Held, but not listening: a free one could be taken by another test meanwhile.)
+        let closed = tokio::net::TcpSocket::new_v4().unwrap();
+        closed.bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let port = closed.local_addr().unwrap().port();
-        drop(closed);
         tunnels.handle(ClientTunnel::Open { id: 2, port, host: None }, out);
         assert!(matches!(next().await, ServerTunnel::Closed { id: 2, error: Some(_) }));
     }

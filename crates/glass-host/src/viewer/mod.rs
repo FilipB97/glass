@@ -8,11 +8,11 @@
 
 pub mod annexb;
 pub mod assemble;
-#[cfg(any(target_os = "macos", target_os = "android", windows))]
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "android", windows))]
 mod audio;
 #[cfg(target_os = "macos")]
 pub mod capture;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 pub mod decode;
 #[cfg(any(target_os = "macos", windows))]
 pub mod gamepad;
@@ -44,9 +44,14 @@ pub mod passkey;
 #[cfg(any(target_os = "macos", windows))]
 pub mod unlock;
 pub mod prefs;
+#[cfg(target_os = "ios")]
+pub mod site;
 pub mod saved;
 mod rtc;
 mod sharp;
+#[cfg(target_os = "ios")]
+pub mod shell;
+mod transfers;
 #[cfg(not(target_os = "android"))]
 pub mod tunnel;
 #[cfg(any(target_os = "macos", windows))]
@@ -63,8 +68,10 @@ use serde_json::Value;
 use tokio::sync::{Notify, mpsc};
 
 pub use net::{Target, codecs, reach, web_address};
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 pub use net::glass_at;
+#[cfg(target_os = "ios")]
+pub use net::{act, peek};
 #[cfg(windows)]
 pub fn winmf_report() -> String {
     winmf::report()
@@ -102,6 +109,8 @@ pub struct Live {
     /// Sound packets played this session.
     pub audio_packets: u64,
     frames: u32,
+    #[cfg(target_os = "ios")]
+    by_stream: [u32; MAX_STREAMS],
     pub(crate) bytes: u64,
     latency_sum: f64,
     latency_n: u32,
@@ -178,6 +187,8 @@ pub struct Viewer {
     lossless_reset: AtomicBool,
     /// A clipboard image from the host, waiting to go on this Mac's clipboard.
     clip_image: Mutex<Option<(String, Vec<u8>)>>,
+    /// Files on their way, either way.
+    transfers: transfers::Transfers,
     /// Play the computer's sound here.
     pub audio_on: AtomicBool,
     /// How loud it plays here, 0..1 (an f32's bits).
@@ -197,7 +208,7 @@ pub struct Viewer {
     passkey_asked: AtomicBool,
     /// The same yes, for the app to ask the passkey for itself: which computer, and the origins
     /// it takes answers from. (With `passkey_url`; none when only the page will do.)
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     passkey_open: Mutex<Option<(String, Vec<String>)>>,
     changed: Notify,
     /// A change is waiting to be drawn (so a burst of frames wakes the window once).
@@ -206,6 +217,12 @@ pub struct Viewer {
     /// Where the video goes, and its decoder.
     #[cfg(target_os = "android")]
     pub screen: crate::decode::Screen,
+    /// Where the pictures go.
+    #[cfg(target_os = "ios")]
+    pub screen: crate::screen::Screen,
+    /// What the computer's shell says, for the app's terminal.
+    #[cfg(target_os = "ios")]
+    pub shell: shell::Line,
     /// Open TCP tunnels (`glass tunnel`), by id.
     #[cfg(not(target_os = "android"))]
     tunnels: Mutex<std::collections::HashMap<u64, tunnel::Inbox>>,
@@ -226,6 +243,7 @@ impl Viewer {
             lossless: Default::default(),
             lossless_reset: AtomicBool::new(false),
             clip_image: Mutex::new(None),
+            transfers: Default::default(),
             audio_on: AtomicBool::new(true),
             volume: Arc::new(AtomicU32::new(1.0f32.to_bits())),
             video_on: AtomicBool::new(true),
@@ -239,13 +257,15 @@ impl Viewer {
             },
             passkey_url: Mutex::new(None),
             passkey_asked: AtomicBool::new(false),
-            #[cfg(target_os = "android")]
+            #[cfg(any(target_os = "android", target_os = "ios"))]
             passkey_open: Mutex::new(None),
             changed: Notify::new(),
             dirty: AtomicBool::new(false),
             last_tick: Mutex::new(None),
-            #[cfg(target_os = "android")]
+            #[cfg(any(target_os = "android", target_os = "ios"))]
             screen: Default::default(),
+            #[cfg(target_os = "ios")]
+            shell: Default::default(),
             #[cfg(not(target_os = "android"))]
             tunnels: Mutex::new(Default::default()),
         }
@@ -315,6 +335,23 @@ impl Viewer {
         }
     }
 
+    /// A picture goes straight to the app's screen.
+    #[cfg(target_os = "ios")]
+    fn show(&self, stream: usize, picture: decode::Picture) {
+        let mut live = self.live.lock().unwrap();
+        // Several displays aren't more frames a second: the busiest one's count.
+        if let Some(n) = live.by_stream.get_mut(stream) {
+            *n += 1;
+        }
+        live.frames = live.by_stream.iter().copied().max().unwrap_or(0);
+        live.decoded += 1;
+        drop(live);
+        // The first one there: the app takes down what it showed instead.
+        if self.screen.show(stream, &picture) {
+            self.wake();
+        }
+    }
+
     /// The newest picture of a stream.
     #[cfg(any(target_os = "macos", windows))]
     pub fn picture(&self, stream: usize) -> Option<sys::Picture> {
@@ -330,13 +367,13 @@ impl Viewer {
     }
 
     /// Whose passkey answers the computer takes, if this app may ask for one itself.
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     pub fn passkey_origins(&self) -> Vec<String> {
         self.passkey_open.lock().unwrap().as_ref().map(|(_, o)| o.clone()).unwrap_or_default()
     }
 
     /// The computer to open and the hash of this session's secret, for the passkey to sign.
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     pub fn passkey_open(&self) -> Option<(String, String)> {
         self.passkey_open.lock().unwrap().as_ref().map(|(host, _)| (host.clone(), crate::actions::grant_hash(&self.grant)))
     }
@@ -388,6 +425,10 @@ impl Viewer {
             l.latency_ms = l.latency_sum / l.latency_n as f64;
         }
         (l.frames, l.bytes, l.latency_sum, l.latency_n) = (0, 0, 0.0, 0);
+        #[cfg(target_os = "ios")]
+        {
+            l.by_stream = Default::default();
+        }
         drop(l);
         self.wake();
     }
@@ -452,6 +493,20 @@ impl Session {
         let _ = self.tx.send(net::Out::File { path, dir });
     }
 
+    /// Stops a file on its way, by the number its `_progress` has.
+    #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+    pub fn stop_file(&self, id: u32) {
+        if let Some(msg) = transfers::stop(&self.viewer, id) {
+            self.control(msg);
+        }
+    }
+
+    /// Connects anew at once, for one that has probably been cut; files on their way carry on.
+    #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+    pub fn again(&self) {
+        let _ = self.tx.send(net::Out::Again);
+    }
+
     /// Puts an image (and its text, if any) on the other computer's clipboard.
     pub fn clipboard_image(&self, mime: String, bytes: Vec<u8>, text: String, paste: bool) {
         let _ = self.tx.send(net::Out::ClipImage { mime, bytes, text, paste });
@@ -460,6 +515,14 @@ impl Session {
     /// Sends this Mac's microphone to the other computer, or stops.
     pub fn mic(&self, on: bool) {
         let _ = self.tx.send(net::Out::Mic(on));
+    }
+
+    /// One packet from the app's own microphone. Only while connected: old sound is no use.
+    #[cfg(target_os = "ios")]
+    pub fn mic_sound(&self, packet: Vec<u8>) {
+        if self.viewer.status() == Status::Live {
+            let _ = self.tx.send(net::Out::MicSound(packet));
+        }
     }
 
     /// Turns the computer's sound on or off here.
@@ -471,7 +534,7 @@ impl Session {
 
 /// `glass viewer-probe`: connects like the app's viewer, without a window, and reports what
 /// arrived: the native pipeline end to end (QUIC, reassembly, hardware decode, input).
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub async fn probe(target: &str, token: Option<String>, secs: u64, send_input: bool, save: Option<std::path::PathBuf>, sharp: bool, click: Option<(f32, f32)>, typed: Option<String>, controls: Vec<String>) -> anyhow::Result<()> {
     let session = Session::start(&tokio::runtime::Handle::current(), {
         let mut t = Target::from_url(target).unwrap_or(Target { name: target.into(), dns: target.into(), is_self: false, token: None, link: None, remote: None, typed: None, at: None });

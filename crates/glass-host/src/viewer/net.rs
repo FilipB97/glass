@@ -17,6 +17,7 @@ use wtransport::tls::Sha256Digest;
 use wtransport::{ClientConfig, Endpoint};
 
 use super::assemble::{Action, Assembler};
+use super::transfers::{self, Link};
 use super::{Status, Viewer};
 
 /// A computer to connect to.
@@ -80,7 +81,12 @@ pub enum Out {
     File { path: PathBuf, dir: Option<String> },
     /// Send this Mac's microphone (and tell the host), or stop.
     Mic(bool),
+    /// Sound from a microphone the app itself listens to (iOS), as the datagram it goes out in.
+    #[cfg(target_os = "ios")]
+    MicSound(Vec<u8>),
     ClipImage { mime: String, bytes: Vec<u8>, text: String, paste: bool },
+    /// Connect anew: this connection has probably been cut.
+    Again,
 }
 
 /// Why a session ended.
@@ -187,6 +193,8 @@ struct HostConfig {
     wt_host: Option<String>,
     cert_hash: Option<[u8; 32]>,
     who: Option<Who>,
+    /// It has looks at its screen to give (`peek`).
+    peek: bool,
     /// The web address that answered.
     base: String,
 }
@@ -205,6 +213,14 @@ fn web_base(dns: &str) -> (Vec<String>, String) {
     }
 }
 
+/// For a host's web server. `pin`: reach that name at this address.
+fn web_agent(pin: Option<(String, std::net::IpAddr)>, config: ureq::config::Config) -> ureq::Agent {
+    match pin {
+        Some((name, ip)) => ureq::Agent::with_parts(config, ureq::unversioned::transport::DefaultConnector::new(), Pinned(name, ip)),
+        None => config.new_agent(),
+    }
+}
+
 /// Asks each web address in turn for `/config.json`; the first that's Glass, and which.
 /// `pin`: reach that name at this address. `unverified`: read it whatever certificate is
 /// there, only ever to learn the name to check it by ([`Target::settle`]).
@@ -213,11 +229,7 @@ fn fetch_config(bases: &[String], pin: Option<(String, std::net::IpAddr)>, timeo
     if unverified {
         config = config.tls_config(ureq::tls::TlsConfig::builder().disable_verification(true).build());
     }
-    let config = config.build();
-    let agent: ureq::Agent = match pin {
-        Some((name, ip)) => ureq::Agent::with_parts(config, ureq::unversioned::transport::DefaultConnector::new(), Pinned(name, ip)),
-        None => config.new_agent(),
-    };
+    let agent = web_agent(pin, config.build());
     let mut last = anyhow::anyhow!("no address to try");
     for base in bases {
         // Another app on that port answers too, with something that isn't Glass's config.
@@ -270,6 +282,7 @@ fn read_config(v: &Value, base: String) -> Result<HostConfig> {
         wt_host: v["wtHost"].as_str().map(str::to_string),
         cert_hash,
         who,
+        peek: v["peek"] == true,
         base,
     })
 }
@@ -297,7 +310,7 @@ pub fn web_address(dns: &str, at: Option<std::net::IpAddr>) -> String {
 }
 
 /// Which of a computer's web addresses is Glass, if any answers. Blocking, briefly.
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 pub fn glass_at(dns: &str) -> Result<String> {
     Ok(fetch_config(&web_base(dns).0, None, REACH_TIMEOUT * 2, false)?.1)
 }
@@ -451,7 +464,7 @@ impl Target {
 
 pub fn codecs() -> Vec<&'static str> {
     let mut codecs = vec!["h264", "opus", "fec"];
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     if super::decode::hevc_supported() {
         codecs.push("hevc");
         // Sharp text in 4:2:2, where this Mac can decode it.
@@ -469,8 +482,9 @@ pub fn codecs() -> Vec<&'static str> {
     codecs
 }
 
-/// Certificate authorities, built in: Android keeps its own where only Java looks.
-#[cfg(target_os = "android")]
+/// Certificate authorities, built in: Android keeps its own where only Java looks, and iOS
+/// where only its own TLS does.
+#[cfg(any(target_os = "android", target_os = "ios"))]
 fn web_roots() -> rustls::ClientConfig {
     let roots = rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
     let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
@@ -487,10 +501,12 @@ const UA: &str = if cfg!(windows) {
     "Glass app (Windows)"
 } else if cfg!(target_os = "android") {
     "Glass app (Android)"
+} else if cfg!(target_os = "ios") {
+    "Glass app (iOS)"
 } else {
     "Glass app (macOS)"
 };
-const THIS_DEVICE: &str = if cfg!(target_os = "android") { "this device" } else { "this computer" };
+const THIS_DEVICE: &str = if cfg!(any(target_os = "android", target_os = "ios")) { "this device" } else { "this computer" };
 
 /// The control stream's messages, read on their own task (a read cut off halfway would lose
 /// its place in the stream).
@@ -521,9 +537,20 @@ fn step(what: &str) {
     }
 }
 
-async fn once(target: &Target, viewer: &Arc<Viewer>, rx: &mut mpsc::UnboundedReceiver<Out>) -> Result<End> {
-    step("start");
-    let mut who = None;
+/// A connection to a computer, before anything is said on it.
+struct Reached {
+    conn: Conn,
+    who: Option<Who>,
+    /// A certificate from an authority named it, or its key did (from anywhere).
+    #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+    named: bool,
+    /// It says it has looks at its screen to give (`peek`).
+    #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+    peek: bool,
+}
+
+async fn connect(target: &Target) -> Result<Reached> {
+    let (mut who, mut peek, mut named) = (None, false, true);
     let conn = match &target.remote {
         // Remote access: through glassdesk.dev, then peer to peer.
         Some((base, key)) => Conn::Rtc(Arc::new(super::rtc::RtcConn::connect(base, key).await?)),
@@ -536,12 +563,14 @@ async fn once(target: &Target, viewer: &Arc<Viewer>, rx: &mut mpsc::UnboundedRec
                 anyhow::ensure!(still(&saved, &cfg), "something else answered at {}'s address", target.name);
             }
             who = cfg.who.clone();
+            peek = cfg.peek;
+            named = cfg.cert_hash.is_none();
             let builder = ClientConfig::builder().with_bind_default();
             let config = match cfg.cert_hash {
                 Some(hash) => builder.with_server_certificate_hashes([Sha256Digest::new(hash)]),
-                #[cfg(not(target_os = "android"))]
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
                 None => builder.with_native_certs(),
-                #[cfg(target_os = "android")]
+                #[cfg(any(target_os = "android", target_os = "ios"))]
                 None => builder.with_custom_tls(web_roots()),
             }
             .keep_alive_interval(Some(Duration::from_secs(2)))
@@ -563,6 +592,143 @@ async fn once(target: &Target, viewer: &Arc<Viewer>, rx: &mut mpsc::UnboundedRec
             Conn::Wt(Arc::new(conn))
         }
     };
+    Ok(Reached { conn, who, named, peek })
+}
+
+/// A computer's screen as it is now and how it's doing, for a list of them: `{hash, jpeg, stats}`
+/// (base64, and none if it's still the one `have` names; no `have`: only the numbers). Null when
+/// it has none to give this device, which it isn't asked again until it's been opened. Never
+/// asks anyone for anything.
+#[cfg(target_os = "ios")]
+pub async fn peek(target: &Target, have: Option<&str>) -> Result<Value> {
+    let kept = super::prefs::load(&target.dns);
+    let pass = super::prefs::pass(&target.dns);
+    let token = target.token.clone().or(kept.token);
+    // Only where there's a way in already; a tailnet is one by itself.
+    if kept.peek == Some(false) || (token.is_none() && pass.is_none() && !target.dns.ends_with(".ts.net")) {
+        return Ok(Value::Null);
+    }
+    // Reached from anywhere, it can't say beforehand: it did when it was last opened.
+    if target.remote.is_some() && kept.peek != Some(true) {
+        return Ok(Value::Null);
+    }
+    let reached = tokio::time::timeout(Duration::from_secs(15), connect(target)).await.context("timed out")??;
+    // An older Glass would take the question for someone connecting.
+    if target.remote.is_none() && !reached.peek {
+        reached.conn.close().await;
+        return Ok(Value::Null);
+    }
+    let asked = async {
+        let (mut send, mut recv) = reached.conn.open_bi().await?;
+        let device = format!("Glass app on {}", crate::support::computer_name());
+        write_json(&mut send, &json!({ "t": "hello", "peek": { "have": have.unwrap_or_default(), "picture": have.is_some() }, "token": token, "pass": pass, "device": device, "ua": UA })).await?;
+        read_json(&mut recv).await?.context("no answer")
+    };
+    let answer: Result<Value> = tokio::time::timeout(Duration::from_secs(12), asked).await.context("timed out").and_then(|r| r);
+    reached.conn.close().await;
+    let answer = answer?;
+    match answer["t"].as_str() {
+        Some("peek") if answer["no"] != true => Ok(json!({ "hash": answer["hash"], "jpeg": answer["jpeg"], "stats": answer["stats"] })),
+        // Not for this device, or its way in is no longer good.
+        _ => {
+            super::prefs::update(&target.dns, |m| m.peek = Some(false));
+            Ok(Value::Null)
+        }
+    }
+}
+
+/// Whether a web address is on this very device. The whole name counts: anyone can have 127.0.0.1.example.com.
+#[cfg(any(target_os = "ios", test))]
+pub(super) fn is_this_device(base: &str) -> bool {
+    let rest = base.split_once("://").map_or(base, |(_, r)| r);
+    let host = rest.split('/').next().unwrap_or_default();
+    let host = host.rsplit_once(':').filter(|(_, port)| port.bytes().all(|b| b.is_ascii_digit())).map_or(host, |(h, _)| h);
+    host == "localhost" || host.trim_matches(['[', ']']).parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+/// A computer's web server, as `config.json` answered: what it said, where, and an agent for
+/// more (which takes any answer, and follows nowhere). Blocking.
+#[cfg(target_os = "ios")]
+pub(super) fn site(target: &Target) -> Result<(ureq::Agent, String, Value)> {
+    let (bases, host) = web_base(&target.dns);
+    let pin = target.at.map(|ip| (host, ip)).or_else(pinned_address);
+    let (config, base) = fetch_config(&bases, pin.clone(), Duration::from_secs(8), false)?;
+    let agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(25))).http_status_as_error(false).max_redirects(0).build();
+    Ok((web_agent(pin, agent), base, config))
+}
+
+/// Has a computer send the wake-up for these network addresses, over a session of its own that
+/// ends right after: the way for one that's only reached from anywhere, or at an address.
+#[cfg(target_os = "ios")]
+pub(super) async fn ask_to_wake(target: &Target, macs: &[String]) -> Result<()> {
+    let token = target.token.clone().or(super::prefs::load(&target.dns).token);
+    let pass = super::prefs::pass(&target.dns);
+    anyhow::ensure!(token.is_some() || pass.is_some() || target.dns.ends_with(".ts.net"), "Open {} once first.", target.name);
+    let reached = tokio::time::timeout(Duration::from_secs(20), connect(target)).await.context("timed out")??;
+    let asked = async {
+        let (mut send, mut recv) = reached.conn.open_bi().await?;
+        let device = format!("Glass app on {}", crate::support::computer_name());
+        write_json(&mut send, &json!({ "t": "hello", "token": token, "pass": pass, "device": device, "codecs": codecs(), "ua": UA })).await?;
+        let mut left = macs.len();
+        while let Some(msg) = read_json(&mut recv).await? {
+            match msg["t"].as_str() {
+                Some("welcome") => {
+                    anyhow::ensure!(msg["perms"]["owner"] == true, "Only the owner of {} can have it wake others.", target.name);
+                    write_json(&mut send, &json!({ "t": "video", "on": false })).await?;
+                    for mac in macs {
+                        write_json(&mut send, &json!({ "t": "wake", "dns": mac })).await?;
+                    }
+                }
+                Some("notice") if msg["msg"].as_str().is_some_and(|m| m.starts_with("Sent a wake-up")) => {
+                    left -= 1;
+                    if left == 0 {
+                        return Ok(());
+                    }
+                }
+                Some("waiting" | "denied" | "accountPasskey" | "passkey") => anyhow::bail!("{} doesn't let this device in by itself.", target.name),
+                Some("error") if msg["msg"] == "unauthorized" => anyhow::bail!("{} doesn't know this device.", target.name),
+                Some("error") => anyhow::bail!("{}", msg["msg"].as_str().unwrap_or("It didn't work.")),
+                _ => {}
+            }
+        }
+        anyhow::bail!("{} hung up.", target.name)
+    };
+    let done = tokio::time::timeout(Duration::from_secs(15), asked).await.context("It didn't answer.").and_then(|r| r);
+    reached.conn.close().await;
+    done
+}
+
+/// Answers a notification from a computer (`push::Act`, with this device's key for it), without
+/// a session: false when it was too late, or it no longer knows this device. `proof`: the key
+/// it proves itself with at an address (`saved::Computer::key`), when it was opened at one.
+#[cfg(target_os = "ios")]
+pub async fn act(target: &Target, act: &Value, proof: Option<&str>) -> Result<bool> {
+    let reached = tokio::time::timeout(Duration::from_secs(12), connect(target)).await.context("timed out")??;
+    let host = web_base(&target.dns).1;
+    // What's in `act` opens the door there: at an address, it's only for the computer that was
+    // there before. (Its id there is no proof: the whole network hears it.)
+    let it = reached.named
+        || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+        || reached.who.as_ref().is_some_and(|w| proof == Some(w.key.as_str()));
+    if !it {
+        reached.conn.close().await;
+        anyhow::bail!("something else answered at {}'s address", target.name);
+    }
+    let asked = async {
+        let (mut send, mut recv) = reached.conn.open_bi().await?;
+        write_json(&mut send, &json!({ "t": "hello", "act": act, "ua": UA })).await?;
+        read_json(&mut recv).await?.context("no answer")
+    };
+    let answer: Result<Value> = tokio::time::timeout(Duration::from_secs(8), asked).await.context("timed out").and_then(|r| r);
+    reached.conn.close().await;
+    let answer = answer?;
+    anyhow::ensure!(answer["t"] == "acted", "it didn't take the answer");
+    Ok(answer["ok"] == true)
+}
+
+async fn once(target: &Target, viewer: &Arc<Viewer>, rx: &mut mpsc::UnboundedReceiver<Out>) -> Result<End> {
+    step("start");
+    let Reached { conn, mut who, .. } = connect(target).await?;
 
     let (mut send, recv) = conn.open_bi().await?;
     step("control stream open");
@@ -572,8 +738,8 @@ async fn once(target: &Target, viewer: &Arc<Viewer>, rx: &mut mpsc::UnboundedRec
     let pass = viewer.pass.lock().unwrap().clone().or_else(|| super::prefs::pass(&target.dns));
     let link = if pass.is_some() { None } else { target.link.clone() };
     let device = format!("Glass app on {}", crate::support::computer_name());
-    // `cursor`: this Mac's own pointer is the pointer (no delay, none drawn into the video).
-    let hello = json!({ "t": "hello", "token": token, "device": device, "codecs": codecs(), "cursor": cfg!(target_os = "macos"), "acks": true, "ua": UA, "link": link, "pass": pass,
+    // `cursor`: the pointer is this Mac's own, or drawn by the iOS app (no delay, none in the video).
+    let hello = json!({ "t": "hello", "token": token, "device": device, "codecs": codecs(), "cursor": cfg!(any(target_os = "macos", target_os = "ios")), "picture": cfg!(target_os = "ios"), "acks": true, "ua": UA, "link": link, "pass": pass,
         // Nothing to show: on the same network, the person at that computer can let this one in.
         "ask": token.is_none() && link.is_none() && pass.is_none() && target.remote.is_none(),
         // From anywhere, with nothing to show: the owner's passkey can say yes to this secret.
@@ -586,7 +752,12 @@ async fn once(target: &Target, viewer: &Arc<Viewer>, rx: &mut mpsc::UnboundedRec
     // Files, clipboard images and lossless pictures come on streams of their own.
     // (Those of a session before this one went by that host's clock.)
     *viewer.lossless.lock().unwrap() = Default::default();
-    let incoming = Abort(tokio::spawn(accept_streams(conn.clone(), viewer.clone())));
+    // What transfers have to say to the computer; and `_over` goes with this session, which
+    // tells them to wait for the next.
+    let (say, mut said) = mpsc::unbounded_channel();
+    let (_over, over) = tokio::sync::watch::channel(());
+    let mut link = Link { conn: conn.clone(), say, over, resume: false };
+    let mut incoming = None;
 
     let clock = Instant::now();
     let now_ms = || clock.elapsed().as_secs_f64() * 1000.0;
@@ -602,10 +773,10 @@ async fn once(target: &Target, viewer: &Arc<Viewer>, rx: &mut mpsc::UnboundedRec
     let mut sync = ClockSync::default();
     let mut repair = tokio::time::interval(Duration::from_millis(10));
     let mut pinger = tokio::time::interval(Duration::from_secs(1));
-    #[cfg(any(target_os = "macos", target_os = "android", windows))]
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android", windows))]
     let mut player: Option<super::audio::Player> = None;
     let mut sound_failed = false;
-    #[cfg(any(target_os = "macos", target_os = "android", windows))]
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android", windows))]
     let mut mic: Option<super::audio::Mic> = None;
 
     let mut passkey: Option<tokio::task::JoinHandle<Value>> = None;
@@ -620,6 +791,8 @@ async fn once(target: &Target, viewer: &Arc<Viewer>, rx: &mut mpsc::UnboundedRec
             msg = control.recv() => {
                 let Some(msg) = msg else { return Ok(End::Closed("control stream ended".into())) };
                 match msg["t"].as_str().unwrap_or_default() {
+                    #[cfg(target_os = "ios")]
+                    "term" => viewer.shell.got(&msg),
                     #[cfg(not(target_os = "android"))]
                     "tunnel" => viewer.tunnel_msg(&msg),
                     "welcome" | "layout" => {
@@ -637,6 +810,11 @@ async fn once(target: &Target, viewer: &Arc<Viewer>, rx: &mut mpsc::UnboundedRec
                                 let names = names(target.typed.as_deref(), w.host.as_deref());
                                 super::saved::remember(super::saved::Computer { id: w.id, name: w.name, os: w.os, url: target.dns.clone(), key: w.key, addrs: Vec::new(), names, last }, at);
                             }
+                            link.resume = msg["features"]["resume"] == true;
+                            incoming.get_or_insert_with(|| Abort(tokio::spawn(accept_streams(link.clone(), viewer.clone()))));
+                            transfers::carry_on(viewer, &link);
+                            let peek = msg["features"]["peek"] == true;
+                            super::prefs::update(&target.dns, |m| m.peek = Some(peek));
                             let repair = msg["features"]["nack"].as_bool().unwrap_or(false);
                             for p in &mut pipes {
                                 p.asm.reset(Instant::now());
@@ -683,6 +861,8 @@ async fn once(target: &Target, viewer: &Arc<Viewer>, rx: &mut mpsc::UnboundedRec
                         };
                         let how = if cfg!(windows) {
                             "Windows Hello"
+                        } else if cfg!(target_os = "ios") {
+                            "Face ID, Touch ID or your passcode"
                         } else if cfg!(target_os = "android") {
                             "your fingerprint, face or screen lock"
                         } else {
@@ -711,17 +891,17 @@ async fn once(target: &Target, viewer: &Arc<Viewer>, rx: &mut mpsc::UnboundedRec
                             step(&format!("passkey: {url}"));
                             // Signed in, to that computer and no other (the page would say which
                             // one it's about): the app can ask for the passkey itself.
-                            #[cfg(target_os = "android")]
+                            #[cfg(any(target_os = "android", target_os = "ios"))]
                             if *base == crate::remote::base() && crate::wire::is_id_of(host, key) && crate::signin::signed_in() {
                                 let origins = msg["origins"].as_array().into_iter().flatten().filter_map(|o| o.as_str().map(str::to_string)).collect();
                                 *viewer.passkey_open.lock().unwrap() = Some((host.to_string(), origins));
                             }
-                            #[cfg(not(target_os = "android"))]
+                            #[cfg(not(any(target_os = "android", target_os = "ios")))]
                             let _ = key;
                             if !viewer.passkey_asked.swap(true, std::sync::atomic::Ordering::Relaxed) {
                                 *viewer.passkey_url.lock().unwrap() = Some(url);
                             }
-                            viewer.set_status(Status::Connecting((if cfg!(target_os = "android") { "Confirm with your passkey to open this computer…" } else { "Confirm with your passkey in your browser to open this computer…" }).into()));
+                            viewer.set_status(Status::Connecting((if cfg!(any(target_os = "android", target_os = "ios")) { "Confirm with your passkey to open this computer…" } else { "Confirm with your passkey in your browser to open this computer…" }).into()));
                         }
                     }
                     "waiting" => viewer.set_status(Status::Connecting(msg["msg"].as_str().unwrap_or("Waiting for someone at the computer to let you in…").into())),
@@ -744,11 +924,18 @@ async fn once(target: &Target, viewer: &Arc<Viewer>, rx: &mut mpsc::UnboundedRec
                             format!("{} didn't let {THIS_DEVICE} in. Connect from the same network and allow it there, sign in to Tailscale as the same person on both, or open a link from it.", target.name)
                         }));
                     }
-                    "error" => tracing::warn!("viewer: host error: {}", msg["msg"]),
+                    "error" => {
+                        tracing::warn!("viewer: host error: {}", msg["msg"]);
+                        if !viewer.transfers.heard_error(viewer, msg["msg"].as_str().unwrap_or_default()) {
+                            continue;
+                        }
+                    }
+                    "uploadStatus" => transfers::upload_status(viewer, &link, &msg),
                     _ => {}
                 }
                 viewer.post(msg);
             }
+            Some(v) = said.recv() => write_json(&mut send, &v).await?,
             dgram = conn.receive_datagram() => {
                 let dgram = match dgram {
                     Ok(d) => d,
@@ -789,7 +976,7 @@ async fn once(target: &Target, viewer: &Arc<Viewer>, rx: &mut mpsc::UnboundedRec
                         }
                     }
                     Some(kind @ (KIND_AUDIO | KIND_AUDIO_OPUS)) if !sound_failed && viewer.audio_on.load(Ordering::Relaxed) => {
-                        #[cfg(any(target_os = "macos", target_os = "android", windows))]
+                        #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android", windows))]
                         {
                             if player.is_none() {
                                 match super::audio::Player::new(viewer.volume.clone()) {
@@ -827,16 +1014,16 @@ async fn once(target: &Target, viewer: &Arc<Viewer>, rx: &mut mpsc::UnboundedRec
                     }
                     Some(Out::Control(v)) => {
                         if v["t"] == "audio" && v["on"] == false {
-                            #[cfg(any(target_os = "macos", target_os = "android", windows))]
+                            #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android", windows))]
                             { player = None; }
                         }
                         write_json(&mut send, &v).await?;
                     }
                     Some(Out::File { path, dir }) => {
-                        tokio::spawn(upload(conn.clone(), viewer.clone(), path, dir));
+                        tokio::spawn(transfers::send(link.clone(), viewer.clone(), path, dir));
                     }
                     Some(Out::Mic(on)) => {
-                        #[cfg(any(target_os = "macos", target_os = "android", windows))]
+                        #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android", windows))]
                         {
                             mic = None;
                             if on {
@@ -847,14 +1034,20 @@ async fn once(target: &Target, viewer: &Arc<Viewer>, rx: &mut mpsc::UnboundedRec
                                 }
                             }
                         }
-                        #[cfg(any(target_os = "macos", target_os = "android", windows))]
+                        #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android", windows))]
                         let sending = on && mic.is_some();
-                        #[cfg(not(any(target_os = "macos", target_os = "android", windows)))]
+                        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", windows)))]
                         let sending = false;
                         write_json(&mut send, &json!({ "t": "mic", "on": sending })).await?;
                     }
+                    #[cfg(target_os = "ios")]
+                    Some(Out::MicSound(p)) => conn.send_datagram(p),
                     Some(Out::ClipImage { mime, bytes, text, paste }) => {
                         tokio::spawn(send_clip_image(conn.clone(), mime, bytes, text, paste));
+                    }
+                    Some(Out::Again) => {
+                        conn.close().await;
+                        return Ok(End::Closed("starting over".into()));
                     }
                     None => {
                         conn.close().await;
@@ -907,7 +1100,6 @@ async fn once(target: &Target, viewer: &Arc<Viewer>, rx: &mut mpsc::UnboundedRec
                 }
             }
         }
-        let _ = &incoming;
     }
 }
 
@@ -953,15 +1145,15 @@ async fn read_rest(r: &mut Rx, limit: usize) -> Result<Vec<u8>> {
 
 /// Streams the host opens: files it sends (to Downloads), clipboard images, and lossless
 /// pictures for sharp text.
-async fn accept_streams(conn: Conn, viewer: Arc<Viewer>) {
-    while let Ok(mut r) = conn.accept_uni().await {
-        let viewer = viewer.clone();
+async fn accept_streams(link: Link, viewer: Arc<Viewer>) {
+    while let Ok(mut r) = link.conn.accept_uni().await {
+        let (link, viewer) = (link.clone(), viewer.clone());
         tokio::spawn(async move {
             let result: Result<()> = async {
                 let tag = read_exact(&mut r, 1).await?[0];
                 let header = read_header(&mut r).await?;
                 match tag {
-                    crate::control::STREAM_FILE => receive_file(&mut r, &header, &viewer).await,
+                    crate::control::STREAM_FILE => transfers::receive(&link, &viewer, r, &header).await,
                     crate::control::STREAM_CLIPBOARD => {
                         let bytes = read_rest(&mut r, crate::clip::MAX_IMAGE * 2).await?;
                         let mime = header["mime"].as_str().unwrap_or("image/png").to_string();
@@ -998,126 +1190,6 @@ async fn accept_streams(conn: Conn, viewer: Arc<Viewer>) {
             }
         });
     }
-}
-
-/// Where a file from the other computer goes: this Mac's Downloads, under a name that's free.
-fn download_path(name: &str) -> PathBuf {
-    // Android: this app's own folder; the app moves it on to Downloads.
-    #[cfg(target_os = "android")]
-    let dir = crate::config_dir().join("received");
-    // (`GLASS_VIEWER_DOWNLOADS`: elsewhere, for the self-test.)
-    #[cfg(not(target_os = "android"))]
-    let dir = std::env::var_os("GLASS_VIEWER_DOWNLOADS")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from).unwrap_or_default().join("Downloads"));
-    let _ = std::fs::create_dir_all(&dir);
-    let clean: String = name.chars().map(|c| if c == '/' || c == '\\' || c == '\0' { '_' } else { c }).collect();
-    let clean = clean.trim_start_matches('.').to_string();
-    let clean = if clean.is_empty() { "file".to_string() } else { clean };
-    let first = dir.join(&clean);
-    if !first.exists() {
-        return first;
-    }
-    let p = std::path::Path::new(&clean);
-    let (stem, ext) = (p.file_stem().and_then(|s| s.to_str()).unwrap_or("file"), p.extension().and_then(|s| s.to_str()));
-    for i in 2.. {
-        let name = match ext {
-            Some(e) => format!("{stem} {i}.{e}"),
-            None => format!("{stem} {i}"),
-        };
-        if !dir.join(&name).exists() {
-            return dir.join(name);
-        }
-    }
-    unreachable!()
-}
-
-async fn receive_file(r: &mut Rx, header: &Value, viewer: &Arc<Viewer>) -> Result<()> {
-    use tokio::io::AsyncWriteExt;
-    let name = header["name"].as_str().unwrap_or("file").to_string();
-    let size = header["size"].as_u64().unwrap_or(0);
-    let streamed = header["streamed"].as_bool().unwrap_or(false);
-    let path = download_path(&name);
-    let part = path.with_extension(format!("{}glassdownload", path.extension().map_or(String::new(), |e| format!("{}.", e.to_string_lossy()))));
-    let mut file = tokio::fs::File::create(&part).await?;
-    let mut buf = vec![0u8; 256 << 10];
-    let mut got = 0u64;
-    let mut last = Instant::now();
-    while let Some(n) = r.read(&mut buf).await? {
-        file.write_all(&buf[..n]).await?;
-        got += n as u64;
-        if last.elapsed() > Duration::from_millis(250) {
-            last = Instant::now();
-            viewer.post(json!({ "t": "_progress", "name": name, "done": got, "total": if streamed { Value::Null } else { size.into() }, "dir": "down" }));
-        }
-    }
-    file.flush().await?;
-    drop(file);
-    if !streamed && got != size {
-        let _ = tokio::fs::remove_file(&part).await;
-        anyhow::bail!("{name}: cut short after {got} of {size} bytes");
-    }
-    tokio::fs::rename(&part, &path).await?;
-    viewer.post(json!({ "t": "_file", "name": name, "path": path.to_string_lossy(), "size": got }));
-    Ok(())
-}
-
-/// Sends a file to the other computer (a folder: each file in it).
-async fn upload(conn: Conn, viewer: Arc<Viewer>, path: PathBuf, dir: Option<String>) {
-    let mut files = Vec::new();
-    collect(&path, &mut files);
-    for f in files {
-        if let Err(e) = upload_one(&conn, &viewer, &f, dir.clone()).await {
-            viewer.post(json!({ "t": "_uploadFailed", "name": f.file_name().map(|n| n.to_string_lossy().to_string()), "error": format!("{e:#}") }));
-        }
-    }
-}
-
-fn collect(path: &std::path::Path, out: &mut Vec<PathBuf>) {
-    if path.is_dir() {
-        if let Ok(entries) = std::fs::read_dir(path) {
-            for e in entries.flatten() {
-                collect(&e.path(), out);
-            }
-        }
-    } else if path.is_file() {
-        out.push(path.to_path_buf());
-    }
-}
-
-async fn upload_one(conn: &Conn, viewer: &Viewer, path: &std::path::Path, dir: Option<String>) -> Result<()> {
-    use tokio::io::AsyncReadExt;
-    let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "file".into());
-    let size = tokio::fs::metadata(path).await?.len();
-    let mut header = json!({ "name": name, "size": size });
-    if let Some(d) = dir {
-        header["dir"] = d.into();
-    }
-    let header = serde_json::to_vec(&header)?;
-    let mut s = conn.open_uni().await?;
-    let mut prefix = vec![crate::control::STREAM_FILE];
-    prefix.extend_from_slice(&(header.len() as u32).to_le_bytes());
-    prefix.extend_from_slice(&header);
-    s.write_all(&prefix).await?;
-    let mut file = tokio::fs::File::open(path).await?;
-    let mut buf = vec![0u8; 256 << 10];
-    let mut sent = 0u64;
-    let mut last = Instant::now();
-    loop {
-        let n = file.read(&mut buf).await?;
-        if n == 0 {
-            break;
-        }
-        s.write_all(&buf[..n]).await?;
-        sent += n as u64;
-        if last.elapsed() > Duration::from_millis(250) {
-            last = Instant::now();
-            viewer.post(json!({ "t": "_progress", "name": name, "done": sent, "total": size, "dir": "up" }));
-        }
-    }
-    s.finish().await?;
-    viewer.post(json!({ "t": "_progress", "name": name, "done": size, "total": size, "dir": "up" }));
-    Ok(())
 }
 
 async fn send_clip_image(conn: Conn, mime: String, bytes: Vec<u8>, text: String, paste: bool) {
@@ -1168,7 +1240,7 @@ impl ClockSync {
 }
 
 struct Decoding {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     decoder: super::decode::Decoder,
     #[cfg(windows)]
     decoder: WinDecoder,
@@ -1177,7 +1249,7 @@ struct Decoding {
 }
 
 /// Decodes one frame into the viewer's picture; false if it couldn't be.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 fn decode(slot: &mut Option<Decoding>, stream: usize, f: &super::assemble::Frame, conn: &Conn, viewer: &Arc<Viewer>, sync: &ClockSync, clock: Instant) -> bool {
     use super::decode::Decoder;
     if f.keyframe && !slot.as_ref().is_some_and(|d| d.decoder.fits(&f.data, f.hevc)) {
@@ -1308,7 +1380,7 @@ fn decode(_: &mut Option<Decoding>, stream: usize, f: &super::assemble::Frame, c
     }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "android", windows)))]
+#[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", windows)))]
 fn decode(_: &mut Option<Decoding>, _: usize, _: &super::assemble::Frame, _: &Conn, _: &Arc<Viewer>, _: &ClockSync, _: Instant) -> bool {
     false
 }
@@ -1360,7 +1432,7 @@ impl Conn {
         })
     }
 
-    async fn open_uni(&self) -> Result<Tx> {
+    pub(super) async fn open_uni(&self) -> Result<Tx> {
         Ok(match self {
             Conn::Wt(c) => Tx::Wt(c.open_uni().await?.await?),
             Conn::Rtc(c) => Tx::Rtc(c.open_uni().await?),
@@ -1383,14 +1455,24 @@ impl Conn {
 }
 
 impl Tx {
-    async fn write_all(&mut self, bytes: &[u8]) -> Result<()> {
+    /// Ends it halfway: no more is coming.
+    pub(super) fn give_up(self) {
+        match self {
+            Tx::Wt(mut s) => {
+                let _ = s.reset(1u32.into());
+            }
+            Tx::Rtc(s) => s.give_up(),
+        }
+    }
+
+    pub(super) async fn write_all(&mut self, bytes: &[u8]) -> Result<()> {
         match self {
             Tx::Wt(s) => Ok(s.write_all(bytes).await?),
             Tx::Rtc(s) => s.write_all(bytes).await,
         }
     }
 
-    async fn finish(&mut self) -> Result<()> {
+    pub(super) async fn finish(&mut self) -> Result<()> {
         match self {
             Tx::Wt(s) => Ok(s.finish().await?),
             Tx::Rtc(s) => s.finish().await,
@@ -1399,7 +1481,15 @@ impl Tx {
 }
 
 impl Rx {
-    async fn read(&mut self, buf: &mut [u8]) -> Result<Option<usize>> {
+    /// Has the other side stop sending.
+    pub(super) fn give_up(self) {
+        match self {
+            Rx::Wt(r) => r.stop(1u32.into()),
+            Rx::Rtc(r) => r.give_up(),
+        }
+    }
+
+    pub(super) async fn read(&mut self, buf: &mut [u8]) -> Result<Option<usize>> {
         match self {
             Rx::Wt(r) => Ok(r.read(buf).await?),
             Rx::Rtc(r) => r.read(buf).await,
@@ -1445,6 +1535,16 @@ async fn read_json(r: &mut Rx) -> Result<Option<Value>> {
 mod tests {
     use super::*;
     use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
+
+    #[test]
+    fn only_this_device_is_this_device() {
+        for yes in ["http://127.0.0.1:8080", "http://localhost:8080", "http://localhost", "http://[::1]:8080"] {
+            assert!(is_this_device(yes), "{yes}");
+        }
+        for no in ["http://127.0.0.1.example.com:8080", "http://localhost.example.com", "http://192.168.1.4:8080", "http://localhost@example.com", "http://"] {
+            assert!(!is_this_device(no), "{no}");
+        }
+    }
 
     /// A host's key and what its `/config.json` would say with `hash` signed by `signer`.
     fn config(hash: Option<[u8; 32]>, signer: &EcdsaKeyPair, key: &EcdsaKeyPair) -> Value {
@@ -1605,12 +1705,12 @@ fn screen_hz() -> Option<f64> {
     (ok.as_bool() && mode.dmDisplayFrequency > 1).then_some(mode.dmDisplayFrequency as f64)
 }
 
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 fn screen_hz() -> Option<f64> {
     crate::device::screen_hz()
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "android", windows)))]
+#[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", windows)))]
 fn screen_hz() -> Option<f64> {
     None
 }

@@ -139,21 +139,48 @@ fn clear_old_partials(dir: &Path) {
     }
 }
 
-/// How much of upload `key` (`name`, into `dir` or Downloads) is here.
-pub fn upload_status(owner: bool, key: &str, name: &str, dir: Option<&str>) -> u64 {
+/// Where upload `key` (`name`, into `dir` or Downloads) is until it's whole.
+fn upload_partial(owner: bool, key: &str, name: &str, dir: Option<&str>) -> Option<PathBuf> {
     if !resume_key(key) {
-        return 0;
+        return None;
     }
     let base = match dir {
-        Some(d) if owner => match crate::browse::resolve(&crate::browse::root(), d) {
-            Ok(p) => p,
-            Err(_) => return 0,
-        },
-        Some(_) => return 0,
+        Some(d) if owner => crate::browse::resolve(&crate::browse::root(), d).ok()?,
+        Some(_) => return None,
         None => downloads_dir(),
     };
     let (dir, name) = place(&base, name);
-    std::fs::metadata(partial_path(&dir, &name, Some(key))).map_or(0, |m| m.len())
+    Some(partial_path(&dir, &name, Some(key)))
+}
+
+/// How much of upload `key` is here.
+pub fn upload_status(owner: bool, key: &str, name: &str, dir: Option<&str>) -> u64 {
+    upload_partial(owner, key, name, dir).and_then(|p| std::fs::metadata(p).ok()).map_or(0, |m| m.len())
+}
+
+/// Upload `key` was given up on: its beginning goes. Its stream may take a moment to end, and
+/// Windows keeps a file that's open. Blocking.
+pub fn upload_cancel(owner: bool, key: &str, name: &str, dir: Option<&str>) {
+    let Some(partial) = upload_partial(owner, key, name, dir) else { return };
+    for _ in 0..10 {
+        match std::fs::remove_file(&partial) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => std::thread::sleep(std::time::Duration::from_millis(200)),
+            _ => return,
+        }
+    }
+}
+
+/// The viewer stopped taking a file: nothing went wrong.
+pub fn stopped(e: &anyhow::Error) -> bool {
+    matches!(e.downcast_ref(), Some(wtransport::error::StreamWriteError::Stopped(_)))
+}
+
+/// What the browser calls `path`, for the owner's viewer to ask for the rest of it by; none
+/// for what's outside the home folder.
+pub fn fetch_path(owner: bool, path: &Path) -> Option<String> {
+    let real = path.canonicalize().ok().filter(|_| owner)?;
+    let root = crate::browse::root();
+    Some(crate::browse::relative(&root, &real)).filter(|p| !p.is_empty())
 }
 
 /// Files pasted on the viewer, on their way to this computer's clipboard. Each batch gets
@@ -436,14 +463,17 @@ mod tests {
     }
 }
 
-pub async fn send(conn: &Connection, path: &Path) -> Result<()> {
-    send_from(conn, path, 0, None).await
+/// A file chosen or copied here, to its viewer.
+pub async fn send(conn: &Connection, path: &Path, owner: bool) -> Result<()> {
+    send_from(conn, path, 0, fetch_path(owner, path)).await
 }
 
 /// Sends `path` from `offset` on; `fetch` names it for the viewer to ask for the rest by.
 pub async fn send_from(conn: &Connection, path: &Path, offset: u64, fetch: Option<String>) -> Result<()> {
     let mut file = tokio::fs::File::open(path).await?;
-    let size = file.metadata().await?.len();
+    let meta = file.metadata().await?;
+    let size = meta.len();
+    let modified = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs());
     anyhow::ensure!(offset <= size, "{} changed since it was sent", path.display());
     tokio::io::AsyncSeekExt::seek(&mut file, std::io::SeekFrom::Start(offset)).await?;
     let name = path
@@ -451,7 +481,7 @@ pub async fn send_from(conn: &Connection, path: &Path, offset: u64, fetch: Optio
         .context("no file name")?
         .to_string_lossy()
         .into_owned();
-    let mut stream = open_file_stream(conn, FileHeader { name, size: size - offset, offset, fetch, ..Default::default() }).await?;
+    let mut stream = open_file_stream(conn, FileHeader { name, size: size - offset, offset, fetch, modified, ..Default::default() }).await?;
 
     let mut buf = vec![0u8; CHUNK];
     loop {
@@ -480,9 +510,9 @@ async fn open_file_stream(conn: &Connection, header: FileHeader) -> Result<wtran
 
 /// Sends folder `dir` (resolved inside the file browser's root) as a zip made on the fly.
 /// A failure part way resets the stream, so the viewer doesn't keep half a zip.
-pub async fn send_folder(conn: &Connection, dir: &Path) -> Result<()> {
+pub async fn send_folder(conn: &Connection, dir: &Path, fetch: Option<String>) -> Result<()> {
     let name = crate::zipdir::name(dir);
-    let mut stream = open_file_stream(conn, FileHeader { name, streamed: true, ..Default::default() }).await?;
+    let mut stream = open_file_stream(conn, FileHeader { name, streamed: true, fetch, ..Default::default() }).await?;
     let mut chunks = crate::zipdir::stream(crate::browse::root(), dir.to_path_buf());
     let mut sent = 0u64;
     let result: Result<()> = async {

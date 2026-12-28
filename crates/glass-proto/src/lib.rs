@@ -444,11 +444,35 @@ pub enum InputEvent {
     /// A pen (Apple Pencil, stylus): its state for the mouse events that follow. `near`:
     /// in proximity (hovering or touching); false when it leaves. `pressure` 0..1, tilt in
     /// degrees (-90..90) toward +x / +y, `twist` the barrel rotation in degrees (0..359).
-    Pen { near: bool, pressure: f32, tilt_x: i8, tilt_y: i8, twist: f32 },
+    /// `eraser`: it's the other end, for hosts with `pen_eraser` in their features (to others
+    /// it's the pen).
+    Pen { near: bool, eraser: bool, pressure: f32, tilt_x: i8, tilt_y: i8, twist: f32 },
     /// Up to [`TEXT_CHUNK`] bytes of UTF-8 text to type, whole characters only; `last` ends
     /// one piece of text (see [`text_events`] and [`TextReader`]).
     Text { len: u8, last: bool, bytes: [u8; TEXT_CHUNK] },
+    /// What fingers do on a Mac's trackpad (`GESTURE_*`), to hosts with `gestures` in their
+    /// features. `phase`: `PHASE_*`, for those that take a while. `value`: how much further
+    /// since the last one: a fraction for a zoom (0.1 is 10% larger), degrees
+    /// counterclockwise for a rotation.
+    Gesture { kind: u8, phase: u8, value: f32 },
 }
+
+pub const GESTURE_ZOOM: u8 = 0;
+pub const GESTURE_ROTATE: u8 = 1;
+/// Two fingers tapped twice.
+pub const GESTURE_SMART_ZOOM: u8 = 2;
+/// The `Scroll`s between its start and its end are fingers on a trackpad (so an app can pull
+/// past an edge, or turn a page) ...
+pub const GESTURE_SCROLL: u8 = 3;
+/// ... or what they set rolling.
+pub const GESTURE_MOMENTUM: u8 = 4;
+pub const GESTURE_SHOW_DESKTOP: u8 = 5;
+/// Every app there is (Launchpad, before macOS 26).
+pub const GESTURE_APPS: u8 = 6;
+
+pub const PHASE_BEGAN: u8 = 1;
+pub const PHASE_CHANGED: u8 = 2;
+pub const PHASE_ENDED: u8 = 4;
 
 /// Text bytes in one [`InputEvent::Text`]: the record after its tag and length byte.
 pub const TEXT_CHUNK: usize = INPUT_EVENT_LEN - 2;
@@ -519,6 +543,7 @@ impl TextReader {
 pub const GAMEPAD_BUTTON: u8 = 0;
 pub const GAMEPAD_AXIS: u8 = 1;
 pub const GAMEPAD_CONNECTED: u8 = 2;
+const PEN_ERASER: u8 = 2;
 
 impl InputEvent {
     pub fn read(buf: &[u8; INPUT_EVENT_LEN]) -> Option<Self> {
@@ -542,6 +567,7 @@ impl InputEvent {
             10 => Self::MouseMoveBy { dx: a, dy: b },
             11 => Self::Pen {
                 near: button != 0,
+                eraser: button & PEN_ERASER != 0,
                 pressure: a.clamp(0.0, 1.0),
                 tilt_x: keycode as u8 as i8,
                 tilt_y: (keycode >> 8) as u8 as i8,
@@ -554,6 +580,7 @@ impl InputEvent {
                 }
                 Self::Text { len, last: button & TEXT_LAST != 0, bytes: buf[2..].try_into().unwrap() }
             }
+            13 => Self::Gesture { kind: button, phase: keycode as u8, value: a },
             _ => return None,
         })
     }
@@ -580,9 +607,10 @@ impl InputEvent {
                 value,
             } => (7 + kind.min(2), pad, index, value, 0.0),
             Self::MouseMoveBy { dx, dy } => (10, 0, 0, dx, dy),
-            Self::Pen { near, pressure, tilt_x, tilt_y, twist } => {
-                (11, near as u8, u16::from_le_bytes([tilt_x as u8, tilt_y as u8]), pressure, twist)
+            Self::Pen { near, eraser, pressure, tilt_x, tilt_y, twist } => {
+                (11, near as u8 | if near && eraser { PEN_ERASER } else { 0 }, u16::from_le_bytes([tilt_x as u8, tilt_y as u8]), pressure, twist)
             }
+            Self::Gesture { kind, phase, value } => (13, kind, phase as u16, value, 0.0),
             Self::Text { .. } => unreachable!("written above"),
         };
         let mut out = [0u8; INPUT_EVENT_LEN];
@@ -636,11 +664,13 @@ mod tests {
             InputEvent::MouseDown { button: 2 },
             InputEvent::Scroll { dx: -3.0, dy: 40.0 },
             InputEvent::KeyUp { keycode: 0x31 },
+            InputEvent::Gesture { kind: GESTURE_ROTATE, phase: PHASE_CHANGED, value: -1.5 },
             InputEvent::Gamepad { pad: 1, kind: GAMEPAD_AXIS, index: 3, value: -0.5 },
             InputEvent::Gamepad { pad: 0, kind: GAMEPAD_CONNECTED, index: 0, value: 1.0 },
             InputEvent::MouseMoveBy { dx: 7.0, dy: -3.0 },
-            InputEvent::Pen { near: true, pressure: 0.5, tilt_x: -45, tilt_y: 30, twist: 270.0 },
-            InputEvent::Pen { near: false, pressure: 0.0, tilt_x: 0, tilt_y: 0, twist: 0.0 },
+            InputEvent::Pen { near: true, eraser: false, pressure: 0.5, tilt_x: -45, tilt_y: 30, twist: 270.0 },
+            InputEvent::Pen { near: true, eraser: true, pressure: 0.5, tilt_x: 0, tilt_y: 0, twist: 0.0 },
+            InputEvent::Pen { near: false, eraser: false, pressure: 0.0, tilt_x: 0, tilt_y: 0, twist: 0.0 },
             text_events("日本")[0],
         ] {
             assert_eq!(InputEvent::read(&ev.write()), Some(ev));
@@ -650,7 +680,7 @@ mod tests {
     #[test]
     fn pen_wire_layout() {
         // Same bytes as web/proto.js's penEvent (tests/unit/proto.test.mjs).
-        let b = InputEvent::Pen { near: true, pressure: 0.5, tilt_x: -45, tilt_y: 30, twist: 270.0 }.write();
+        let b = InputEvent::Pen { near: true, eraser: false, pressure: 0.5, tilt_x: -45, tilt_y: 30, twist: 270.0 }.write();
         assert_eq!(&b[..4], &[11, 1, 0xd3, 0x1e]);
         assert_eq!(f32::from_le_bytes(b[4..8].try_into().unwrap()), 0.5);
         assert_eq!(f32::from_le_bytes(b[8..12].try_into().unwrap()), 270.0);

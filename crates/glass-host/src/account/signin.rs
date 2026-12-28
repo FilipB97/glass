@@ -1,9 +1,9 @@
 //! A Glass app signed in to an account at glassdesk.dev: it opens a link in the browser,
 //! where you're signed in with your passkey and say yes, then collects a token of its own.
-//! That token only lists the account's computers (`computers`). On Android the app can ask for
+//! That token only lists the account's computers (`computers`). On a phone the app can ask for
 //! the passkey itself (`with_passkey`), and have it open one of them (`open_computer`).
 //!
-//! The Android app (`crates/glass-android`) compiles this same file.
+//! The Android and iOS apps (`crates/glass-android`, `crates/glass-ios`) compile this same file.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -113,16 +113,16 @@ fn keep(base: &str, answer: &Value) -> Result<()> {
     write_private(&session_file(), &serde_json::to_vec(&json!({ "base": base, "token": token }))?)
 }
 
-// ---- Android: the passkey, without a browser ----
+// ---- Phones: the passkey, without a browser ----
 
 /// What to ask the passkey to sign in (WebAuthn's request options). Blocking.
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 pub fn passkey_options() -> Result<Value> {
     post("/api/app/challenge", json!({}))
 }
 
-/// Signs in with the passkey's answer (WebAuthn's response, as Android gives it). Blocking.
-#[cfg(target_os = "android")]
+/// Signs in with the passkey's answer (WebAuthn's response, as Android gives it and the iOS app writes it). Blocking.
+#[cfg(any(target_os = "android", target_os = "ios"))]
 pub fn with_passkey(answer: &Value) -> Result<()> {
     let mut body = assertion(answer);
     body["name"] = crate::support::computer_name().chars().take(NAME_MAX).collect::<String>().into();
@@ -133,7 +133,7 @@ pub fn with_passkey(answer: &Value) -> Result<()> {
     keep(&crate::remote::base(), &post("/api/app/session", body)?)
 }
 
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 fn assertion(answer: &Value) -> Value {
     let r = &answer["response"];
     json!({ "id": answer["id"], "clientDataJSON": r["clientDataJSON"], "authenticatorData": r["authenticatorData"], "signature": r["signature"] })
@@ -141,7 +141,7 @@ fn assertion(answer: &Value) -> Value {
 
 /// The command that lets the device whose secret has this `hash` into a computer, and what to
 /// ask a passkey to sign it. As the website's page makes them.
-#[cfg(any(target_os = "android", test))]
+#[cfg(any(target_os = "android", target_os = "ios", test))]
 pub fn open_command(host: &str, hash: &str) -> Result<(String, Value)> {
     let mut nonce = [0u8; 16];
     ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut nonce).map_err(|_| anyhow::anyhow!("random"))?;
@@ -154,7 +154,7 @@ pub fn open_command(host: &str, hash: &str) -> Result<(String, Value)> {
 }
 
 /// Hands the signed command to the computer, which checks it itself. Blocking.
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 pub fn open_computer(host: &str, cmd: &str, answer: &Value) -> Result<()> {
     let (base, token) = session().context("Sign in first.")?;
     let mut reply = ureq::Agent::config_builder()

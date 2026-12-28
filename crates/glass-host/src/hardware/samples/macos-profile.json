@@ -1,0 +1,22 @@
+{
+  "SPHardwareDataType": [{"_name": "hardware_overview", "boot_rom_version": "13822.1.2", "chip_type": "Apple M9 Max", "machine_model": "Mac99,9", "machine_name": "MacBook Pro", "number_processors": "proc 16:12:4:0", "physical_memory": "64 GB", "platform_UUID": "SECRET-UUID", "provisioning_UDID": "SECRET-UUID", "serial_number": "SECRETSERIAL"}],
+  "SPMemoryDataType": [{"dimm_manufacturer": "Hynix", "dimm_type": "LPDDR5", "SPMemoryDataType": "64 GB"}],
+  "SPDisplaysDataType": [{"_name": "Apple M9 Max", "sppci_model": "Apple M9 Max", "sppci_cores": "40", "sppci_device_type": "spdisplays_gpu", "spdisplays_ndrvs": [{"_name": "Wide 34", "_spdisplays_displayID": "1a", "_spdisplays_display-serial-number": "SECRETSERIAL", "spdisplays_connection_type": "spdisplays_displayport_dongletype_dp"}]}],
+  "SPPowerDataType": [{"_name": "spbattery_information", "sppower_battery_health_info": {"sppower_battery_cycle_count": 301, "sppower_battery_health": "Good", "sppower_battery_health_maximum_capacity": "88%"}, "sppower_battery_model_info": {"sppower_battery_serial_number": "SECRETSERIAL"}}],
+  "SPThunderboltDataType": [
+    {"_name": "thunderboltusb4_bus_1", "device_name_key": "MacBook Pro", "domain_uuid_key": "SECRET-UUID", "switch_uid_key": "0xSECRETUID", "receptacle_1_tag": {"current_speed_key": "Up to 40 Gb/s", "receptacle_id_key": "2", "receptacle_status_key": "receptacle_no_devices_connected"}},
+    {"_name": "thunderboltusb4_bus_0", "device_name_key": "MacBook Pro", "domain_uuid_key": "SECRET-UUID", "receptacle_1_tag": {"current_speed_key": "40 Gb/s", "receptacle_id_key": "1", "receptacle_status_key": "receptacle_connected"},
+     "_items": [{"_name": "Desk Dock", "device_name_key": "Desk Dock", "device_id_key": "0x26", "vendor_name_key": "Docks, Inc.", "mode_key": "usb_four", "switch_uid_key": "0xSECRETUID", "switch_version_key": "39.1", "receptacle_upstream_ambiguous_tag": {"current_speed_key": "40 Gb/s"}, "receptacle_2_tag": {"current_speed_key": "Up to 40 Gb/s"}}]}
+  ],
+  "SPBluetoothDataType": [{"controller_properties": {"controller_address": "02:00:00:aa:bb:cc"},
+    "device_connected": [{"Someone’s Buds": {"device_address": "02:00:00:aa:bb:cc", "device_minorType": "Headphones", "device_serialNumber": "SECRETSERIAL", "device_serialNumberLeft": "SECRETSERIAL", "device_batteryLevelLeft": "61%", "device_batteryLevelRight": "64%", "device_batteryLevelCase": "12%", "device_firmwareVersion": "6F21"}}, {"Keys 02:00:00:aa:bb:cc": {"device_address": "02:00:00:aa:bb:cc", "device_minorType": "Keyboard"}}],
+    "device_not_connected": [{"Someone’s Phone": {"device_address": "02:00:00:aa:bb:cc"}}]}],
+  "SPAudioDataType": [{"_name": "coreaudio_device", "_items": [
+    {"_name": "Podcaster", "coreaudio_default_audio_input_device": "spaudio_yes", "coreaudio_device_input": 2, "coreaudio_device_srate": 48000, "coreaudio_device_transport": "coreaudio_device_type_usb"},
+    {"_name": "Podcaster", "coreaudio_device_output": 2, "coreaudio_device_srate": 48000, "coreaudio_device_transport": "coreaudio_device_type_usb"},
+    {"_name": "App Loopback", "coreaudio_device_output": 2, "coreaudio_device_transport": "coreaudio_device_type_virtual"},
+    {"_name": "MacBook Pro Speakers", "coreaudio_default_audio_output_device": "spaudio_yes", "coreaudio_device_output": 2, "coreaudio_device_srate": 44100, "coreaudio_device_transport": "coreaudio_device_type_builtin"}]}],
+  "SPCameraDataType": [{"_name": "FaceTime HD Camera", "spcamera_model-id": "FaceTime HD Camera", "spcamera_unique-id": "SECRET-UUID"}],
+  "SPPCIDataType": [{"_name": "ethernet", "sppci_bus": "sppci_pci_device", "sppci_device_type": "sppci_ethernet", "sppci_link-speed": "5.0 GT/s", "sppci_link-width": "x1", "sppci_slot_name": "Thunderbolt@3,0,0"}],
+  "SPAirPortDataType": [{"spairport_airport_interfaces": [{"_name": "en0", "spairport_current_network_information": {"_name": "SECRETSSID"}}]}]
+}

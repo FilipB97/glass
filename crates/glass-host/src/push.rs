@@ -3,6 +3,9 @@
 //! once (over its signed-in session); this host signs with its own VAPID key and encrypts
 //! every message end to end (RFC 8291), so the push service only relays ciphertext.
 //!
+//! The iPhone and iPad app is one more such browser: its push service is glassdesk.dev, which
+//! hands what it gets to Apple (site/src/push.js) and can't read it either.
+//!
 //! Subscriptions live in `push.json` in the config dir. Each carries a random `key` the
 //! browser's service worker uses to act on a notification (Allow / Deny) without the token.
 
@@ -36,6 +39,14 @@ pub struct Kinds {
     /// Someone joined, a recording was saved, an update is ready. Owner only.
     #[serde(default)]
     pub activity: bool,
+    /// This computer needs looking after: it's low on disk space. Owner only. Apps ask for it;
+    /// a browser that doesn't know of it isn't told.
+    #[serde(default)]
+    pub computer: bool,
+    /// This computer can't be reached any more. Owner only, and only for the app: glassdesk.dev
+    /// is who notices (`when_offline`).
+    #[serde(default)]
+    pub offline: bool,
 }
 
 fn yes() -> bool {
@@ -44,7 +55,7 @@ fn yes() -> bool {
 
 impl Default for Kinds {
     fn default() -> Self {
-        Self { chat: true, asks: true, activity: false }
+        Self { chat: true, asks: true, activity: false, computer: false, offline: false }
     }
 }
 
@@ -53,6 +64,8 @@ pub enum Kind {
     Chat,
     Ask,
     Activity,
+    Computer,
+    Offline,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -126,6 +139,8 @@ impl Subscription {
             Kind::Chat => self.kinds.chat,
             Kind::Ask => self.owner && self.kinds.asks,
             Kind::Activity => self.owner && self.kinds.activity,
+            Kind::Computer => self.owner && self.kinds.computer,
+            Kind::Offline => self.owner && self.kinds.offline,
         }
     }
 }
@@ -134,6 +149,9 @@ impl Subscription {
 struct Store {
     #[serde(default)]
     subscriptions: Vec<Subscription>,
+    /// Said to be low on disk space, and still so: said once, not at each start.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    low_disk: bool,
 }
 
 static LOCK: Mutex<()> = Mutex::new(());
@@ -269,6 +287,9 @@ fn check_endpoint(endpoint: &str) -> Result<()> {
         bail!("not a push service's address");
     }
     let host = authority.host();
+    if app_service(host, uri.path(), &crate::remote::base()) {
+        return Ok(());
+    }
     const SERVICES: [&str; 6] = [
         "fcm.googleapis.com",
         "android.googleapis.com",
@@ -282,6 +303,13 @@ fn check_endpoint(endpoint: &str) -> Result<()> {
     } else {
         bail!("unknown push service {host}")
     }
+}
+
+/// Where the iPhone and iPad app gets its notifications: glassdesk.dev, or for an app built
+/// for a site of your own (`glass config relay`), there. That one path, nothing else on it.
+fn app_service(host: &str, path: &str, base: &str) -> bool {
+    let own = base.parse::<ureq::http::Uri>().ok();
+    path == "/api/push" && (host == "glassdesk.dev" || own.as_ref().and_then(|u| u.host()) == Some(host))
 }
 
 fn random_id(bytes: usize) -> String {
@@ -465,7 +493,7 @@ pub fn test(id: Option<&str>) -> Result<usize> {
 /// The message: Declarative Web Push (Safari shows it with no service worker code), which
 /// other browsers hand to the service worker as is.
 fn payload(note: &Note, sub: &Subscription, badge: u32) -> Value {
-    let mut data = json!({ "kind": match note.kind { Kind::Chat => "chat", Kind::Ask => "ask", Kind::Activity => "activity" } });
+    let mut data = json!({ "kind": match note.kind { Kind::Chat => "chat", Kind::Ask => "ask", Kind::Activity => "activity", Kind::Computer => "computer", Kind::Offline => "offline" } });
     if let Some((what, id, yes, no)) = note.action {
         data["answer"] = json!({ "what": what, "id": id, "yes": yes, "no": no });
     }
@@ -504,7 +532,10 @@ fn deliver(sub: &Subscription, payload: &Value) -> Result<bool, Gone> {
     }
     // Tests: record what would be sent instead of calling a real push service.
     if crate::testmode::enabled() {
-        crate::testmode::record("push", json!({ "device": sub.device, "endpoint": sub.endpoint, "payload": payload }));
+        // And as it would have gone, for a test that opens it as the device does.
+        let key = |k: &str| B64.decode(k.trim_end_matches('=')).unwrap_or_default();
+        let body = encrypt(&serde_json::to_vec(payload).unwrap_or_default(), &key(&sub.p256dh), &key(&sub.auth)).ok().map(|b| B64.encode(b));
+        crate::testmode::record("push", json!({ "device": sub.device, "endpoint": sub.endpoint, "payload": payload, "body": body, "key": public_key() }));
         return Ok(true);
     }
     let result = (|| -> Result<u16> {
@@ -579,26 +610,114 @@ pub fn activity(title: &str, body: &str, tag: &str) {
     send(Note { kind: Kind::Activity, title: title.into(), body: body.into(), tag: tag.into(), action: None });
 }
 
-// ---- HTTP: a notification's Allow / Deny ----
+/// A notification left with glassdesk.dev for when this computer is gone. It's sealed for one
+/// phone like any other; the site only learns where it may send it.
+#[derive(Debug, Clone, Serialize)]
+pub struct Left {
+    /// What the phone's address has after `?to=`.
+    pub to: String,
+    pub auth: String,
+    pub body: String,
+}
 
-#[derive(Deserialize)]
-struct Act {
+/// Who asked to hear when this computer goes offline.
+pub fn offline_subscribers() -> Vec<Subscription> {
+    let asked = |all: Vec<Subscription>| all.into_iter().filter(|s| s.wants(Kind::Offline)).collect::<Vec<_>>();
+    if asked(load().subscriptions).is_empty() {
+        return Vec::new();
+    }
+    drop_lapsed();
+    asked(load().subscriptions)
+}
+
+/// What to leave with the site at `base` for them (`remote::signal`).
+pub fn when_offline(subs: &[Subscription], base: &str) -> Vec<Left> {
+    let note = Note {
+        kind: Kind::Offline,
+        title: "Offline".into(),
+        body: "It went to sleep, shut down or lost its connection.".into(),
+        tag: "offline".into(),
+        action: None,
+    };
+    let at = format!("{}/api/push?to=", base.trim_end_matches('/'));
+    subs.iter()
+        .filter_map(|s| {
+            let to = s.endpoint.strip_prefix(&at)?.to_string();
+            let key = |k: &str| B64.decode(k.trim_end_matches('=')).ok();
+            let body = encrypt(&serde_json::to_vec(&payload(&note, s, s.unread.saturating_add(1))).ok()?, &key(&s.p256dh)?, &key(&s.auth)?).ok()?;
+            Some(Left { to, auth: authorization(&s.endpoint).ok()?, body: B64.encode(body) })
+        })
+        .collect()
+}
+
+/// How often the disk is looked at.
+const DISK_EVERY: Duration = Duration::from_secs(600);
+
+/// Whether this little is low: a twentieth of the disk, but at least 5 GB and at most 20.
+/// Once said, only half as much again is enough, so it isn't said over and over around the edge.
+fn disk_low(free: u64, total: u64, said: bool) -> bool {
+    const GB: u64 = 1_000_000_000;
+    let low = (total / 20).clamp(5 * GB, 20 * GB).min(total / 4);
+    free < if said { low + low / 2 } else { low }
+}
+
+/// Says so when the disk is running out, to those who asked to hear it.
+pub fn check_disk(free: u64, total: u64) {
+    let store = load();
+    let low = disk_low(free, total, store.low_disk);
+    // Nobody to tell: whoever asks later hears it then.
+    if low == store.low_disk || (low && !store.subscriptions.iter().any(|s| s.wants(Kind::Computer))) {
+        return;
+    }
+    let _ = update(|s| s.low_disk = low);
+    if low {
+        send(Note {
+            kind: Kind::Computer,
+            title: "Low on disk space".into(),
+            body: format!("{:.1} GB left of {:.0} GB.", free as f64 / 1e9, total as f64 / 1e9),
+            tag: "disk".into(),
+            action: None,
+        });
+    }
+}
+
+/// Keeps an eye on the disk while Glass runs.
+pub fn watch_disk() {
+    if crate::testmode::enabled() {
+        return;
+    }
+    std::thread::spawn(|| {
+        loop {
+            std::thread::sleep(DISK_EVERY);
+            if let Some((free, total)) = crate::stats::disk() {
+                check_disk(free, total);
+            }
+        }
+    });
+}
+
+// ---- A notification's Allow / Deny ----
+
+/// Over HTTP from a browser's service worker; from the app, in place of a sign-in (`Hello`'s
+/// `act`), which also gets here from anywhere. The key says whose notification it was.
+#[derive(Debug, Deserialize)]
+pub struct Act {
     key: String,
+    /// `connect` or `agent`: what is answered. `off`: no more notifications for that device.
     what: String,
+    #[serde(default)]
     id: u64,
+    #[serde(default)]
     yes: bool,
 }
 
-pub fn routes() -> axum::Router {
-    axum::Router::new().route("/push/act", axum::routing::post(act))
-}
-
-async fn act(axum::Json(a): axum::Json<Act>) -> (axum::http::StatusCode, axum::Json<Value>) {
-    use axum::http::StatusCode;
-    let Some(sub) = owner_by_key(&a.key) else {
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        return (StatusCode::FORBIDDEN, axum::Json(json!({ "error": "unknown device" })));
-    };
+/// Does it: whether there was still something to answer. None: no such device. Blocking.
+pub fn take(a: &Act) -> Option<bool> {
+    if a.what == "off" {
+        // A guest's too: it's their own.
+        return remove(&a.key).unwrap_or(false).then_some(true);
+    }
+    let sub = owner_by_key(&a.key)?;
     let ok = match a.what.as_str() {
         "connect" => crate::approval::decide(a.id, a.yes),
         "agent" => {
@@ -608,6 +727,19 @@ async fn act(axum::Json(a): axum::Json<Act>) -> (axum::http::StatusCode, axum::J
         _ => false,
     };
     tracing::info!("push: {} answered {} {} from a notification", sub.device, a.what, if a.yes { "yes" } else { "no" });
+    Some(ok)
+}
+
+pub fn routes() -> axum::Router {
+    axum::Router::new().route("/push/act", axum::routing::post(act))
+}
+
+async fn act(axum::Json(a): axum::Json<Act>) -> (axum::http::StatusCode, axum::Json<Value>) {
+    use axum::http::StatusCode;
+    let Some(ok) = take(&a) else {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        return (StatusCode::FORBIDDEN, axum::Json(json!({ "error": "unknown device" })));
+    };
     (StatusCode::OK, axum::Json(json!({ "ok": ok })))
 }
 
@@ -683,6 +815,63 @@ mod tests {
         ] {
             assert!(check_endpoint(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn the_app_hears_through_the_site_and_only_there() {
+        assert!(check_endpoint("https://glassdesk.dev/api/push?to=abc").is_ok());
+        for bad in [
+            "http://glassdesk.dev/api/push?to=abc",
+            "https://glassdesk.dev/api/feedback",
+            "https://glassdesk.dev/api/push/../feedback",
+            "https://x.glassdesk.dev/api/push?to=abc",
+            "https://glassdesk.dev.evil.example/api/push?to=abc",
+            "https://evil.example/api/push?glassdesk.dev",
+            "https://glassdesk.dev:8443/api/push",
+        ] {
+            assert!(check_endpoint(bad).is_err(), "{bad}");
+        }
+        assert!(app_service("glass.example.com", "/api/push", "https://glass.example.com/"));
+        assert!(!app_service("other.example.com", "/api/push", "https://glass.example.com"));
+    }
+
+    #[test]
+    fn low_on_disk_is_said_once_until_there_is_room_again() {
+        let gb = |n: u64| n * 1_000_000_000;
+        assert!(!disk_low(gb(21), gb(1000), false));
+        assert!(disk_low(gb(19), gb(1000), false));
+        assert!(disk_low(gb(25), gb(1000), true), "still about as low");
+        assert!(!disk_low(gb(31), gb(1000), true));
+        assert!(disk_low(gb(4), gb(60), false) && !disk_low(gb(6), gb(60), false));
+        assert!(!disk_low(gb(3), gb(8), false), "a small disk isn't always low");
+    }
+
+    #[test]
+    fn a_browser_that_never_heard_of_it_is_not_told_about_the_disk() {
+        let k: Kinds = serde_json::from_str(r#"{"chat":true,"asks":true,"activity":true}"#).unwrap();
+        assert!(!k.computer);
+    }
+
+    #[test]
+    fn what_is_left_for_when_it_goes_offline() {
+        let sub = |endpoint: &str, owner: bool, kinds: &str| -> Subscription {
+            let key = B64.encode(EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &SystemRandom::new()).unwrap().as_ref(), &SystemRandom::new()).unwrap().public_key().as_ref());
+            serde_json::from_value(json!({ "id": "i", "endpoint": endpoint, "p256dh": key, "auth": B64.encode([7; 16]), "key": "k", "device": "d", "url": "", "owner": owner, "kinds": serde_json::from_str::<Value>(kinds).unwrap(), "created": 1 })).unwrap()
+        };
+        let app = "https://glassdesk.dev/api/push?to=abc";
+        assert!(!sub(app, true, "{}").wants(Kind::Offline), "off until it's asked for");
+        assert!(!sub(app, false, r#"{"offline":true}"#).wants(Kind::Offline), "not for guests");
+        let phone = sub(app, true, r#"{"offline":true}"#);
+        assert!(phone.wants(Kind::Offline));
+        // A browser's push service isn't the site's to send to.
+        let browser = sub("https://web.push.apple.com/QO", true, r#"{"offline":true}"#);
+        let left = when_offline(&[phone, browser], "https://glassdesk.dev/");
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].to, "abc");
+        assert!(left[0].auth.starts_with("vapid t="));
+        assert!(!String::from_utf8_lossy(&B64.decode(&left[0].body).unwrap()).contains("Offline"), "only the phone can read it");
+        // The site takes this much (`MAX_MESSAGE`, `keepNotes`).
+        assert!(left[0].body.len() < 3840 && left[0].auth.len() < 1024);
     }
 
     #[test]

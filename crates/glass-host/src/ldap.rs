@@ -57,7 +57,7 @@ fn config() -> Option<Config> {
 
 /// Whether the sign-in screen should offer directory sign-in.
 pub fn enabled() -> bool {
-    config().is_some()
+    config().is_some() || crate::testmode::directory().is_some()
 }
 
 pub fn routes() -> axum::Router {
@@ -148,6 +148,9 @@ pub struct Person {
 
 /// Checks `user`'s password; `Ok(None)` for wrong credentials.
 pub async fn authenticate(user: &str, password: &str) -> Result<Option<Person>> {
+    if let Some((name, right)) = crate::testmode::directory() {
+        return Ok((user == name && password == right).then(|| Person { email: name, groups: Vec::new() }));
+    }
     let cfg = config().context("directory sign-in isn't set up")?;
     // An empty password is an "unauthenticated bind", which servers accept: never.
     if user.trim().is_empty() || password.is_empty() || user.len() > 256 || password.len() > 1024 {

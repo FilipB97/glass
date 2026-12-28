@@ -41,6 +41,13 @@ pub fn blocked() -> Option<&'static str> {
     None
 }
 
+/// Tests: the newest release from now on (none: this one).
+pub fn pretend(latest: Option<String>) {
+    if crate::testmode::enabled() {
+        *LATEST.lock().unwrap() = latest;
+    }
+}
+
 /// Starts the periodic version check. `GLASS_TEST_LATEST` pins the result (tests).
 pub fn watch() {
     if let Ok(v) = std::env::var("GLASS_TEST_LATEST") {

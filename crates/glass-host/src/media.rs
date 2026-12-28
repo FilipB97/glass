@@ -248,6 +248,11 @@ pub trait InputSink: Send {
     /// Maps absolute coordinates on stream 0 to this rectangle of the desktop (global
     /// points) instead of a display: a streamed window. `None` goes back to displays.
     fn set_window_rect(&mut self, _rect: Option<[f64; 4]>) {}
+    /// Where a rectangle of the desktop (global points) is on stream 0, all 0..1. `None` if
+    /// it isn't there, or this sink can't tell.
+    fn on_stream(&self, _rect: [f64; 4]) -> Option<[f64; 4]> {
+        None
+    }
     /// Moves the pointer to `x`, `y` (0..1) of display `display`, streamed or not (agents).
     fn move_on_display(&mut self, display: u32, x: f32, y: f32);
     /// Types `text` as is, any characters; `false` when this sink can't (the caller then

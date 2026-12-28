@@ -26,6 +26,10 @@ pub fn root() -> PathBuf {
     {
         return PathBuf::from(r);
     }
+    // A computer that isn't real has no business in this one's home folder.
+    if crate::testmode::enabled() {
+        return crate::testmode::home();
+    }
     crate::home()
 }
 
@@ -39,6 +43,19 @@ pub fn resolve(root: &Path, rel: &str) -> Result<PathBuf> {
         bail!("that's outside your home folder");
     }
     Ok(real)
+}
+
+/// Like [`resolve`], but a link stays itself rather than what it points at: to rename or
+/// remove it, and not the original.
+fn resolve_entry(root: &Path, rel: &str) -> Result<PathBuf> {
+    let joined = join(root, rel)?;
+    if joined == root {
+        return resolve(root, rel);
+    }
+    let parent = resolve(root, rel.trim_matches('/').rsplit_once('/').map_or("", |(p, _)| p))?;
+    let path = parent.join(joined.file_name().context("no name")?);
+    path.symlink_metadata().with_context(|| format!("{rel} isn't there"))?;
+    Ok(path)
 }
 
 /// `rel` under `root` without touching the disk: only plain names, no `..` or absolute parts.
@@ -164,21 +181,33 @@ pub fn mkdir(root: &Path, parent: &str, name: &str) -> Result<PathBuf> {
 }
 
 pub fn rename(root: &Path, rel: &str, name: &str) -> Result<PathBuf> {
-    let from = resolve(root, rel)?;
+    let from = resolve_entry(root, rel)?;
     if from == root.canonicalize()? {
         bail!("the home folder can't be renamed");
     }
     let to = from.parent().context("no parent")?.join(check_name(name)?);
-    if to.exists() {
+    // (Only its capitals changed: on most Macs and PCs that's the file itself.)
+    if to.symlink_metadata().is_ok() && !only_capitals(&from, &to) {
         bail!("{name} already exists");
     }
     std::fs::rename(&from, &to).with_context(|| format!("can't rename {rel}"))?;
     Ok(to)
 }
 
+/// Whether `to` is `from` itself, written another way, on a disk that doesn't tell them apart.
+fn only_capitals(from: &Path, to: &Path) -> bool {
+    let lower = |n: &std::ffi::OsStr| n.to_string_lossy().to_lowercase();
+    let (Some(old), Some(new), Some(dir)) = (from.file_name(), to.file_name(), from.parent()) else { return false };
+    if old == new || lower(old) != lower(new) {
+        return false;
+    }
+    // Two entries: the disk does tell them apart, and the other one is another file.
+    std::fs::read_dir(dir).is_ok_and(|all| all.flatten().filter(|e| lower(&e.file_name()) == lower(new)).count() == 1)
+}
+
 /// Moves to the Trash (never deletes outright).
 pub fn trash(root: &Path, rel: &str) -> Result<()> {
-    let path = resolve(root, rel)?;
+    let path = resolve_entry(root, rel)?;
     if path == root.canonicalize()? {
         bail!("the home folder can't go in the Trash");
     }
@@ -489,6 +518,34 @@ mod tests {
         assert!(resolve(&root, "docs/Taxes").is_ok());
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_link_is_renamed_and_trashed_not_what_it_points_at() {
+        let root = tmp();
+        std::os::unix::fs::symlink(root.join("Documents"), root.join("docs")).unwrap();
+        rename(&root, "docs", "papers").unwrap();
+        assert!(root.join("Documents/a.png").exists() && root.join("papers").symlink_metadata().is_ok());
+        // Something already there, even if it leads nowhere, isn't written over.
+        std::os::unix::fs::symlink(root.join("nowhere"), root.join("dead")).unwrap();
+        assert!(rename(&root, "papers", "dead").is_err());
+        assert!(resolve_entry(&root, "papers/a.png").is_ok());
+        assert!(resolve_entry(&root, "../x").is_err() && resolve_entry(&root, "gone").is_err());
+        assert_eq!(resolve_entry(&root, "").unwrap(), root.canonicalize().unwrap());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn only_a_names_capitals_can_change() {
+        let root = tmp();
+        rename(&root, "Documents/a.png", "A.png").unwrap();
+        let names: Vec<_> = list(&root, "Documents", false).unwrap().entries.into_iter().map(|e| e.name).collect();
+        assert_eq!(names, ["Taxes", "A.png"]);
+        std::fs::write(root.join("Documents/b.png"), b"b").unwrap();
+        assert!(rename(&root, "Documents/A.png", "b.png").is_err());
+        assert_eq!(std::fs::read(root.join("Documents/b.png")).unwrap(), b"b");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

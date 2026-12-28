@@ -2,7 +2,10 @@
 
 use std::collections::HashSet;
 
-use glass_proto::InputEvent;
+use glass_proto::{
+    GESTURE_APPS, GESTURE_MOMENTUM, GESTURE_ROTATE, GESTURE_SCROLL, GESTURE_SHOW_DESKTOP, GESTURE_SMART_ZOOM, GESTURE_ZOOM, InputEvent, PHASE_BEGAN, PHASE_CHANGED,
+    PHASE_ENDED,
+};
 use objc2_core_foundation::{CFRetained, CGPoint, CGRect};
 use objc2_core_graphics::{
     CGDirectDisplayID, CGDisplayBounds, CGEvent, CGEventField, CGEventFlags, CGEventSource,
@@ -20,6 +23,52 @@ const KVK_RIGHT_COMMAND: u16 = 0x36;
 const KVK_RIGHT_SHIFT: u16 = 0x3C;
 const KVK_RIGHT_OPTION: u16 = 0x3D;
 const KVK_RIGHT_CONTROL: u16 = 0x3E;
+
+/// A trackpad's own event for a gesture. They aren't documented: the fields are what the
+/// trackpad's events have, and AppKit reads them back (see the test).
+fn gesture_event(kind: u8, phase: u8, value: f32) -> Option<CFRetained<CGEvent>> {
+    const TYPE: CGEventField = CGEventField(55);
+    const HID_TYPE: CGEventField = CGEventField(110);
+    const ZOOM: CGEventField = CGEventField(113);
+    const ROTATION: CGEventField = CGEventField(114);
+    const PHASE: CGEventField = CGEventField(132);
+    let ev = CGEvent::new(None)?;
+    let set = |field, v: f64| CGEvent::set_double_value_field(Some(&ev), field, v);
+    // NSEventTypeGesture, then which (IOHIDEventType).
+    set(TYPE, 29.0);
+    match kind {
+        GESTURE_ZOOM => {
+            set(HID_TYPE, 8.0);
+            set(PHASE, phase.into());
+            set(ZOOM, value.clamp(-1.0, 4.0).into());
+        }
+        GESTURE_ROTATE => {
+            set(HID_TYPE, 5.0);
+            set(PHASE, phase.into());
+            set(ROTATION, value.clamp(-180.0, 180.0).into());
+        }
+        GESTURE_SMART_ZOOM => set(HID_TYPE, 22.0),
+        _ => return None,
+    }
+    Some(ev)
+}
+
+/// CGMomentumScrollPhase: 1 begins, 2 goes on, 3 ends.
+fn momentum_phase(phase: u8) -> i64 {
+    match phase {
+        PHASE_BEGAN => 1,
+        PHASE_ENDED => 3,
+        _ => 2,
+    }
+}
+
+fn run(what: &str, args: &[&str]) {
+    match std::process::Command::new(what).args(args).spawn() {
+        // Waited for, so nothing of it stays behind.
+        Ok(mut child) => _ = std::thread::spawn(move || child.wait()),
+        Err(e) => tracing::warn!("input: {what}: {e}"),
+    }
+}
 
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
@@ -87,11 +136,22 @@ pub struct Injector {
     pen: Option<Pen>,
     /// Scrolling not sent yet, under a point (x, y): trackpads send fractions.
     scroll: (f32, f32),
+    /// Whose scrolling it is, from `InputEvent::Gesture`: nobody's in particular (a wheel, a
+    /// browser), fingers', or what they set rolling.
+    scroller: Scroller,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Scroller {
+    Any,
+    Fingers,
+    Momentum,
 }
 
 /// The pen's latest state, from `InputEvent::Pen`.
 #[derive(Clone, Copy)]
 struct Pen {
+    eraser: bool,
     pressure: f32,
     tilt: (i8, i8),
     twist: f32,
@@ -101,6 +161,8 @@ struct Pen {
 const PEN_DEVICE_ID: i64 = 0x6c61;
 /// NX_TABLET_POINTER_PEN.
 const POINTER_TYPE_PEN: i64 = 1;
+/// NX_TABLET_POINTER_ERASER.
+const POINTER_TYPE_ERASER: i64 = 3;
 /// NX_TABLET_CAPABILITY_* (IOLLEvent.h): device id, absolute x and y, buttons, tilt x and
 /// y, pressure, rotation.
 const PEN_CAPABILITIES: i64 = 0x0001 | 0x0002 | 0x0004 | 0x0040 | 0x0080 | 0x0100 | 0x0400 | 0x2000;
@@ -122,6 +184,7 @@ impl Injector {
             delta: (0, 0),
             pen: None,
             scroll: (0.0, 0.0),
+            scroller: Scroller::Any,
         }
     }
 
@@ -159,16 +222,21 @@ impl Injector {
                 }
                 self.mouse(ty, cg_button);
             }
-            InputEvent::Pen { near, pressure, tilt_x, tilt_y, twist } => {
+            InputEvent::Pen { near, eraser, pressure, tilt_x, tilt_y, twist } => {
+                // Turned around: apps learn which end it is as it comes near.
+                if near && self.pen.is_some_and(|p| p.eraser != eraser) {
+                    self.proximity(false);
+                    self.pen = None;
+                }
                 let was_near = self.pen.is_some();
                 if near {
-                    self.pen = Some(Pen { pressure, tilt: (tilt_x, tilt_y), twist });
+                    self.pen = Some(Pen { eraser, pressure, tilt: (tilt_x, tilt_y), twist });
                     if !was_near {
                         self.proximity(true);
                     }
                 } else if was_near {
-                    self.pen = None;
                     self.proximity(false);
+                    self.pen = None;
                 }
             }
             InputEvent::MouseMoveBy { dx, dy } => {
@@ -194,13 +262,9 @@ impl Injector {
             InputEvent::Scroll { dx, dy } => {
                 // DOM: +dy scrolls down; CG: +wheel scrolls up. Pixel units are points.
                 let Some((x, y)) = whole_points(&mut self.scroll, -dx, -dy) else { return };
-                let ev = CGEvent::new_scroll_wheel_event2(self.source.as_deref(), CGScrollEventUnit::Pixel, 2, y, x, 0);
-                // Continuous, as a trackpad's: apps scroll by exactly these points rather
-                // than treating each event as a wheel notch.
-                // Adapted from voxl (MIT, github.com/tembo/voxl): src/mac/input.rs.
-                CGEvent::set_integer_value_field(ev.as_deref(), CGEventField::ScrollWheelEventIsContinuous, 1);
-                self.post(ev);
+                self.wheel(x, y, PHASE_CHANGED);
             }
+            InputEvent::Gesture { kind, phase, value } => self.gesture(kind, phase, value),
             // Routed to crate::gamepad by the server, never here; text goes to type_text.
             InputEvent::Gamepad { .. } | InputEvent::Text { .. } => {}
             InputEvent::KeyDown { keycode } | InputEvent::KeyUp { keycode } => {
@@ -211,8 +275,59 @@ impl Injector {
                     self.held.remove(&keycode);
                 }
                 let ev = CGEvent::new_keyboard_event(self.source.as_deref(), keycode, down);
-                self.post(ev);
+                self.post_with(ev, key_flags(keycode));
             }
+        }
+    }
+
+    fn wheel(&self, x: i32, y: i32, phase: u8) {
+        let ev = CGEvent::new_scroll_wheel_event2(self.source.as_deref(), CGScrollEventUnit::Pixel, 2, y, x, 0);
+        // Continuous, as a trackpad's: apps scroll by exactly these points rather
+        // than treating each event as a wheel notch.
+        // Adapted from voxl (MIT, github.com/tembo/voxl): src/mac/input.rs.
+        CGEvent::set_integer_value_field(ev.as_deref(), CGEventField::ScrollWheelEventIsContinuous, 1);
+        match self.scroller {
+            Scroller::Any => {}
+            Scroller::Fingers => CGEvent::set_integer_value_field(ev.as_deref(), CGEventField::ScrollWheelEventScrollPhase, phase.into()),
+            Scroller::Momentum => CGEvent::set_integer_value_field(ev.as_deref(), CGEventField::ScrollWheelEventMomentumPhase, momentum_phase(phase)),
+        }
+        self.post(ev);
+    }
+
+    fn gesture(&mut self, kind: u8, phase: u8, value: f32) {
+        match kind {
+            GESTURE_ZOOM | GESTURE_ROTATE | GESTURE_SMART_ZOOM => {
+                if let Some(ev) = gesture_event(kind, phase, value) {
+                    CGEvent::set_location(Some(&ev), self.pos);
+                    self.post(Some(ev));
+                }
+            }
+            GESTURE_SCROLL | GESTURE_MOMENTUM => {
+                let who = if kind == GESTURE_SCROLL { Scroller::Fingers } else { Scroller::Momentum };
+                if phase == PHASE_BEGAN {
+                    self.end_scroll();
+                    self.scroll = (0.0, 0.0);
+                    self.scroller = who;
+                    self.wheel(0, 0, PHASE_BEGAN);
+                } else if self.scroller == who {
+                    self.end_scroll();
+                }
+            }
+            // As its own app does it, whatever keys or gestures are set for it.
+            GESTURE_SHOW_DESKTOP => run("/System/Applications/Mission Control.app/Contents/MacOS/Mission Control", &["1"]),
+            GESTURE_APPS => {
+                let apps = "/System/Applications/Apps.app";
+                run("/usr/bin/open", &[if std::path::Path::new(apps).exists() { apps } else { "/System/Applications/Launchpad.app" }]);
+            }
+            _ => {}
+        }
+    }
+
+    /// Scrolling that began ends, so no app waits for the rest of it.
+    fn end_scroll(&mut self) {
+        if self.scroller != Scroller::Any {
+            self.wheel(0, 0, PHASE_ENDED);
+            self.scroller = Scroller::Any;
         }
     }
 
@@ -255,13 +370,15 @@ impl Injector {
 
     /// Releases anything still held, e.g. when a client disconnects mid-drag.
     pub fn release_all(&mut self) {
+        self.end_scroll();
         for button in 0..3u8 {
             if self.buttons[button as usize] {
                 self.handle(InputEvent::MouseUp { button });
             }
         }
-        if self.pen.take().is_some() {
+        if self.pen.is_some() {
             self.proximity(false);
+            self.pen = None;
         }
         // Modifiers last, as fingers would: a key let go without them is just let go.
         for keycode in release_order(self.held.iter().copied()) {
@@ -319,16 +436,21 @@ impl Injector {
         CGEvent::set_integer_value_field(e, CGEventField::TabletProximityEventDeviceID, PEN_DEVICE_ID);
         CGEvent::set_integer_value_field(e, CGEventField::TabletProximityEventSystemTabletID, PEN_DEVICE_ID);
         CGEvent::set_integer_value_field(e, CGEventField::TabletProximityEventPointerID, 1);
-        CGEvent::set_integer_value_field(e, CGEventField::TabletProximityEventPointerType, POINTER_TYPE_PEN);
+        CGEvent::set_integer_value_field(e, CGEventField::TabletProximityEventPointerType, if self.pen.is_some_and(|p| p.eraser) { POINTER_TYPE_ERASER } else { POINTER_TYPE_PEN });
         CGEvent::set_integer_value_field(e, CGEventField::TabletProximityEventCapabilityMask, PEN_CAPABILITIES);
         CGEvent::set_integer_value_field(e, CGEventField::TabletProximityEventEnterProximity, enter as i64);
         self.post(ev);
     }
 
     fn post(&self, ev: Option<CFRetained<CGEvent>>) {
+        self.post_with(ev, CGEventFlags(0));
+    }
+
+    /// With flags of the event's own, besides those of the modifiers held.
+    fn post_with(&self, ev: Option<CFRetained<CGEvent>>, own: CGEventFlags) {
         if let Some(ev) = ev {
             declare_user_active();
-            CGEvent::set_flags(Some(&ev), held_flags(self.held.iter().copied()));
+            CGEvent::set_flags(Some(&ev), CGEventFlags(held_flags(self.held.iter().copied()).0 | own.0));
             // Lets privacy mode's event tap tell these from the local keyboard and mouse.
             CGEvent::set_integer_value_field(
                 Some(&ev),
@@ -382,6 +504,21 @@ fn held_flags(keys: impl Iterator<Item = u16>) -> CGEventFlags {
     CGEventFlags(keys.filter_map(modifier_flag).fold(0, |flags, flag| flags | flag.0))
 }
 
+/// What a real keyboard says of some keys, whatever is held with them. macOS's own shortcuts
+/// (Mission Control, Spaces, Show Desktop) are for keys that say it: without, ⌃↑ does nothing.
+fn key_flags(keycode: u16) -> CGEventFlags {
+    let (function, pad) = (CGEventFlags::MaskSecondaryFn.0, CGEventFlags::MaskNumericPad.0);
+    CGEventFlags(match keycode {
+        // The arrows.
+        0x7B..=0x7E => function | pad,
+        // F1 to F19; Clear, Help, Home, Page Up, Forward Delete, End, Page Down.
+        0x7A | 0x78 | 0x63 | 0x76 | 0x60 | 0x61 | 0x62 | 0x64 | 0x65 | 0x6D | 0x67 | 0x6F | 0x69 | 0x6B | 0x71 | 0x6A | 0x40 | 0x47 | 0x4F | 0x50 | 0x72..=0x75 | 0x77 | 0x79 => function,
+        // The keypad.
+        0x41 | 0x43 | 0x45 | 0x4B | 0x4C | 0x4E | 0x51..=0x59 | 0x5B | 0x5C => pad,
+        _ => 0,
+    })
+}
+
 /// `keys` in the order to let go of them: modifiers last.
 fn release_order(keys: impl Iterator<Item = u16>) -> Vec<u16> {
     let mut keys: Vec<u16> = keys.collect();
@@ -425,6 +562,11 @@ impl crate::media::InputSink for Injector {
     fn set_displays(&mut self, displays: &[u32]) {
         Injector::set_displays(self, displays)
     }
+    fn on_stream(&self, [x, y, w, h]: [f64; 4]) -> Option<[f64; 4]> {
+        let b = self.bounds(0)?;
+        let (x, y) = ((x - b.origin.x) / b.size.width, (y - b.origin.y) / b.size.height);
+        ((0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y)).then_some([x, y, w / b.size.width, h / b.size.height])
+    }
     fn move_on_display(&mut self, display: u32, x: f32, y: f32) {
         self.move_to(to_global(CGDisplayBounds(display), x, y));
     }
@@ -437,6 +579,29 @@ impl crate::media::InputSink for Injector {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Posts nothing: only asks AppKit what an app would see.
+    #[test]
+    fn appkit_takes_them_for_a_trackpads() {
+        use objc2::{class, msg_send, rc::Retained, runtime::AnyObject};
+        let seen = |ev: &CGEvent| -> (usize, usize, Retained<AnyObject>) {
+            // SAFETY: a valid CGEvent, which AppKit keeps for itself; plain getters.
+            unsafe {
+                let e: Option<Retained<AnyObject>> = msg_send![class!(NSEvent), eventWithCGEvent: ev];
+                let e = e.expect("an NSEvent");
+                (msg_send![&*e, type], msg_send![&*e, phase], e)
+            }
+        };
+        // NSEventTypeMagnify, NSEventPhaseChanged.
+        let (ty, phase, e) = seen(&gesture_event(GESTURE_ZOOM, PHASE_CHANGED, 0.25).unwrap());
+        let zoom: f64 = unsafe { msg_send![&*e, magnification] };
+        assert_eq!((ty, phase, zoom), (30, 4, 0.25));
+        let (ty, phase, e) = seen(&gesture_event(GESTURE_ROTATE, PHASE_ENDED, -3.0).unwrap());
+        let turn: f32 = unsafe { msg_send![&*e, rotation] };
+        assert_eq!((ty, phase, turn), (18, 8, -3.0));
+        assert_eq!(seen(&gesture_event(GESTURE_SMART_ZOOM, 0, 0.0).unwrap()).0, 32);
+        assert!(gesture_event(200, 0, 0.0).is_none());
+    }
 
     #[test]
     fn window_coordinates_land_inside_the_window() {
@@ -461,6 +626,17 @@ mod tests {
         assert_eq!(flags(&[KVK_RIGHT_COMMAND]), command, "the left one let go");
         assert_eq!(flags(&[KVK_COMMAND, KVK_SHIFT, KVK_V]), command | CGEventFlags::MaskShift.0);
         assert_eq!(flags(&[KVK_V]), 0);
+    }
+
+    #[test]
+    fn keys_say_what_a_real_keyboards_do() {
+        // As macOS itself makes them.
+        let source = CGEventSource::new(CGEventSourceStateID::Private);
+        let mask = CGEventFlags::MaskSecondaryFn.0 | CGEventFlags::MaskNumericPad.0;
+        let made = |key| CGEvent::flags(CGEvent::new_keyboard_event(source.as_deref(), key, true).as_deref()).0 & mask;
+        let keys = (0..0x80u16).filter(|k| modifier_flag(*k).is_none() && *k != 0x3F);
+        let odd: Vec<String> = keys.filter(|&k| key_flags(k).0 != made(k)).map(|k| format!("{k:#x}: {:#x}", made(k))).collect();
+        assert!(odd.is_empty(), "{odd:?}");
     }
 
     #[test]

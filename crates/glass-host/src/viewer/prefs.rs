@@ -23,6 +23,9 @@ pub struct MachinePrefs {
     /// A smaller picture, for slow networks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub low_data: Option<bool>,
+    /// Sharp text. Hosts turn it off with each connection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sharp: Option<bool>,
     /// The coding agent panel, as it was left.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chats: Option<ChatPrefs>,
@@ -38,6 +41,9 @@ pub struct MachinePrefs {
     /// Its access token, typed here once (as a browser remembers it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
+    /// It gives this device looks at its screen without a session, or doesn't, as it said last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peek: Option<bool>,
 }
 
 /// What's remembered whichever computer it is, kept under a name none has.

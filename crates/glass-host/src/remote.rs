@@ -489,6 +489,10 @@ enum ToIntroducer {
         session: String,
         msg: String,
     },
+    /// Notifications to send if this computer goes away (`push::when_offline`). None: not any more.
+    WhenOffline {
+        notes: Vec<crate::push::Left>,
+    },
 }
 
 #[derive(Clone, Deserialize)]
@@ -597,6 +601,8 @@ async fn signal(wt_port: u16, dial: IpAddr, backoff: &mut Backoff) -> Result<()>
     // The introducer goes first: challenge, our answer, then this. Until then it isn't
     // introducing anyone to this computer.
     let mut ready = false;
+    let mut notes = OfflineNotes::default();
+    let mut offline = tokio::time::interval(Duration::from_secs(5));
     loop {
         tokio::select! {
             msg = rx.next() => {
@@ -617,6 +623,7 @@ async fn signal(wt_port: u16, dial: IpAddr, backoff: &mut Backoff) -> Result<()>
                     }
                     Ok(FromIntroducer::Ready) => {
                         ready = true;
+                        notes.ready = Some(std::time::Instant::now());
                         backoff.reset();
                         set_state(State::Ready);
                         info!("remote access ready (host {})", key.id());
@@ -696,11 +703,69 @@ async fn signal(wt_port: u16, dial: IpAddr, backoff: &mut Backoff) -> Result<()>
             _ = check.tick() => {
                 if !enabled() {
                     info!("remote access turned off");
+                    // Turned off, not gone.
+                    let _ = tx.send(Message::text(serde_json::to_string(&ToIntroducer::WhenOffline { notes: Vec::new() })?)).await;
                     let _ = tx.send(Message::Close(None)).await;
                     return Ok(());
                 }
             }
+            _ = offline.tick() => {
+                if let Some(notes) = notes.next() {
+                    tx.send(Message::text(serde_json::to_string(&ToIntroducer::WhenOffline { notes })?)).await?;
+                }
+            }
         }
+    }
+}
+
+/// What glassdesk.dev holds for when this computer goes offline.
+#[derive(Default)]
+struct OfflineNotes {
+    /// When this connection was accepted.
+    ready: Option<std::time::Instant>,
+    /// Whom the ones there are for, and since when they're there.
+    left: Option<(Vec<String>, std::time::Instant)>,
+    looked: Option<std::time::SystemTime>,
+}
+
+impl OfflineNotes {
+    /// A Mac asleep wakes for a moment now and then, and connects. That isn't being back: going
+    /// again would be news each time, all night. (An `Instant` doesn't count time asleep.)
+    const SETTLED: Duration = Duration::from_secs(600);
+    /// They're signed for 12 hours.
+    const EVERY: Duration = Duration::from_secs(6 * 3600);
+
+    /// What to leave now in place of what's there, if anything changed. Called every few seconds.
+    fn next(&mut self) -> Option<Vec<crate::push::Left>> {
+        self.ready?;
+        self.look(std::time::SystemTime::now());
+        let subs = crate::push::offline_subscribers();
+        let to = subs.iter().map(|s| format!("{} {}", s.endpoint, s.p256dh)).collect();
+        self.due(to).then(|| crate::push::when_offline(&subs, &base()))
+    }
+
+    /// Long since the last look: it was asleep. The connection may have come through that, but
+    /// what was left has been sent.
+    fn look(&mut self, now: std::time::SystemTime) {
+        let last = self.looked.replace(now);
+        if last.is_some_and(|l| now.duration_since(l).is_ok_and(|d| d > Duration::from_secs(60))) {
+            self.ready = Some(std::time::Instant::now());
+            self.left = None;
+        }
+    }
+
+    fn due(&mut self, to: Vec<String>) -> bool {
+        let Some(ready) = self.ready else { return false };
+        let due = match &self.left {
+            // Those from an earlier connection may still be there: taken back at once if nobody
+            // wants them any more.
+            None => to.is_empty() || ready.elapsed() >= Self::SETTLED,
+            Some((had, at)) => *had != to || (!to.is_empty() && at.elapsed() >= Self::EVERY),
+        };
+        if due {
+            self.left = Some((to, std::time::Instant::now()));
+        }
+        due
     }
 }
 
@@ -1369,6 +1434,32 @@ async fn pipe_stream_to_channel(mut recv: wtransport::RecvStream, channel: Arc<d
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notes_for_when_it_goes_offline() {
+        let ago = |s: u64| std::time::Instant::now().checked_sub(Duration::from_secs(s));
+        let phone = || vec!["phone".to_string()];
+        let mut n = OfflineNotes::default();
+        assert!(!n.due(phone()), "not connected");
+        n.ready = ago(5);
+        assert!(!n.due(phone()), "it may only have woken for a moment");
+        n.ready = ago(700);
+        assert!(n.due(phone()));
+        assert!(!n.due(phone()), "they're there");
+        assert!(n.due(vec!["phone".into(), "iPad".into()]), "someone else asked");
+        assert!(n.due(Vec::new()), "nobody wants them any more");
+        assert!(!n.due(Vec::new()));
+        assert!(n.due(phone()));
+        // Asleep in between: they went out, and it has to settle again.
+        let now = std::time::SystemTime::now();
+        n.look(now);
+        n.look(now + Duration::from_secs(5));
+        assert!(n.left.is_some());
+        n.look(now + Duration::from_secs(500));
+        assert!(!n.due(phone()));
+        n.ready = ago(700);
+        assert!(n.due(phone()));
+    }
 
     #[test]
     fn an_agent_host_name_is_one_lowercase_label_per_key() {

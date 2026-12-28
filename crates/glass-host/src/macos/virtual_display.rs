@@ -168,6 +168,12 @@ impl VirtualDisplay {
         self.settle()
     }
 
+    /// `resize`, for a viewer that says again whether it wants Retina: only the same as before.
+    pub fn resize_as(&mut self, width: u32, height: u32, hidpi: bool) -> Result<()> {
+        anyhow::ensure!(hidpi == self.hidpi, "it changes between Retina and not");
+        self.resize(width, height)
+    }
+
     /// Our sharpest mode (Retina when there is one), in the place of the display we stand
     /// in for, the others beside it as they were.
     fn settle(&self) -> Result<()> {

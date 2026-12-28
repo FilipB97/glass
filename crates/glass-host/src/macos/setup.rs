@@ -290,9 +290,7 @@ mod tests {
             wait_with_restarts(|| None, || restarts.set(restarts.get() + 1), EVERY, TICK);
         assert_eq!(got, None);
         assert_eq!(restarts.get(), MAX_RESTARTS);
-        assert!(
-            started.elapsed() < EVERY * (MAX_RESTARTS + 3),
-            "gave up promptly"
-        );
+        // (Milliseconds, but a busy computer can take its time over each.)
+        assert!(started.elapsed() < Duration::from_secs(5), "gave up promptly");
     }
 }

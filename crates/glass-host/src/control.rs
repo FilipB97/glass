@@ -41,6 +41,17 @@ pub enum ClientMsg {
         /// rather than needing it in the video. See `crate::cursor`.
         #[serde(default)]
         cursor: bool,
+        /// The viewer lists computers by what they look like: it wants a `device` message.
+        #[serde(default)]
+        picture: bool,
+        /// Only a look: answered with one `peek` and the connection ends (`crate::peek`). Sent
+        /// only to computers that say they can (`peek` in /config.json, in the welcome's features).
+        #[serde(default)]
+        peek: Option<crate::peek::Ask>,
+        /// Only an answer from a notification: `acted`, and the connection ends. Its key is all
+        /// there is to show. (`push_app` in the welcome's features.)
+        #[serde(default)]
+        act: Option<crate::push::Act>,
         /// The viewer acknowledges frames (KIND_FRAME_ACK), so its bitrate comes from those
         /// from the start, not from its reports. See `rate::AckRate`.
         #[serde(default)]
@@ -121,6 +132,8 @@ pub enum ClientMsg {
     Chats(crate::chats::ClientChat),
     /// Start or stop recording this session's video on the host. Owner only.
     Record { on: bool },
+    /// Look at the computer's hardware (on again reads it again), or stop. Owner only.
+    Hardware { on: bool },
     /// Sharp text: native size, a finer encoding policy and (HEVC) 4:2:2 colour, for
     /// reading. Shared by every viewer; not for view-only links.
     Sharp { on: bool },
@@ -213,6 +226,13 @@ pub enum ClientMsg {
         #[serde(default)]
         dir: Option<String>,
     },
+    /// An upload given up on: what came of it goes.
+    UploadCancel {
+        key: String,
+        name: String,
+        #[serde(default)]
+        dir: Option<String>,
+    },
     FilesMkdir { path: String, name: String },
     FilesRename { path: String, name: String },
     /// Move to the Trash.
@@ -220,7 +240,15 @@ pub enum ClientMsg {
     /// A small preview of an image or PDF (answered with `filesThumb`).
     FilesThumb { path: String },
     /// Tell this viewer when a text field gets or loses the keyboard (`textFocus`).
-    WatchTextFocus { on: bool },
+    /// With `caret`, also where its text cursor is, as it's typed in (`caret`).
+    /// `look`: say how it is now, without waiting for a click or a key.
+    WatchTextFocus {
+        on: bool,
+        #[serde(default)]
+        caret: bool,
+        #[serde(default)]
+        look: bool,
+    },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -257,6 +285,27 @@ pub enum ServerMsg {
         #[serde(skip_serializing_if = "Option::is_none")]
         msg: Option<String>,
     },
+    /// What this computer is ("Mac mini"), and on a Mac the picture macOS has of that very
+    /// model (base64 PNG): for viewers that asked (`picture` in their hello).
+    Device {
+        model: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        picture: Option<String>,
+    },
+    /// The screen now, and how the computer is doing. No `jpeg`: the same as the one the viewer
+    /// has, or the display is off, or it wasn't asked for.
+    /// `no`: not for this device.
+    Peek {
+        no: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        hash: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        jpeg: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        stats: Option<crate::stats::Stats>,
+    },
+    /// What came of an answer from a notification (`Hello`'s `act`). Not `ok`: it was too late.
+    Acted { ok: bool },
     /// Waiting for the person at the computer to allow this connection.
     Waiting { msg: String },
     /// Waiting for the owner's passkey: the viewer opens glassdesk.dev/computers, which asks
@@ -343,6 +392,8 @@ pub enum ServerMsg {
     /// How much of upload `key` is here: send the rest from there.
     UploadStatus { key: String, have: u64 },
     Chats(crate::chats::ServerChat),
+    /// What the computer is made of and what's plugged in, and what came or went since.
+    Hardware { report: crate::hardware::Report, changes: Vec<crate::hardware::Change> },
     /// The video codec changed; a keyframe in the new codec follows.
     Codec { codec: &'static str },
     Recording { on: bool, path: Option<String> },
@@ -353,7 +404,15 @@ pub enum ServerMsg {
     /// The answer to `ClientMsg::UnlockSetup`: it's on, or that wasn't the Mac's password.
     UnlockSetup { on: bool },
     /// A text field has the keyboard (`on`) or no longer does; see `crate::text_focus`.
-    TextFocus { on: bool },
+    /// `secret`: it's a password's, where nothing should be dictated or remembered.
+    TextFocus {
+        on: bool,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        secret: bool,
+    },
+    /// Where the text cursor is, 0..1 of the first streamed display: its left and top, and how
+    /// tall it is. For small screens to show what's being typed.
+    Caret { x: f64, y: f64, h: f64 },
     /// Sharp text in force: "4:2:2", "sharp" or "off".
     Sharp { mode: &'static str },
     /// A guest pass for this device, traded for the link it opened (unix-seconds expiry).
@@ -455,6 +514,8 @@ pub struct Features {
     pub mic_install: bool,
     pub windows: bool,
     pub terminal: bool,
+    /// A shell can be kept through a lost connection (`ClientTerm::Open`'s `keep`).
+    pub terminal_keep: bool,
     /// Chats with coding agents on the host (`chats`): owners, wherever the terminal is allowed.
     pub chats: bool,
     pub restart: bool,
@@ -466,6 +527,11 @@ pub struct Features {
     pub lossless: bool,
     /// The key browsers subscribe to notifications with (VAPID, base64url).
     pub push: Option<String>,
+    /// The iPhone and iPad app may subscribe too: notifications through glassdesk.dev, about
+    /// this computer's disk as well, and answers with `Hello`'s `act`.
+    pub push_app: bool,
+    /// It can also have glassdesk.dev tell the app when it goes offline: while remote access is on.
+    pub push_offline: bool,
     /// Sends lost fragments again when asked (`KIND_NACK`).
     pub nack: bool,
     /// The file browser (owners with files allowed).
@@ -478,6 +544,12 @@ pub struct Features {
     pub fit: bool,
     /// A quick-support session (`glass support`): the viewer is someone helping.
     pub support: bool,
+    /// It takes a trackpad's gestures (`InputEvent::Gesture`).
+    pub gestures: bool,
+    /// A pen can be its eraser end (`InputEvent::Pen`).
+    pub pen_eraser: bool,
+    /// This device may ask for a look at the screen without a session (`peek`).
+    pub peek: bool,
     /// The viewer may draw the pointer itself (`localCursor`).
     pub cursor: bool,
     /// TCP tunnels (`tunnel`): owners, wherever the terminal is allowed.
@@ -490,6 +562,8 @@ pub struct Features {
     pub camera: bool,
     /// The owner can have a passkey unlock this Mac (`UnlockSetup`).
     pub unlock: bool,
+    /// Seeing the computer's hardware (`hardware`): owners.
+    pub hardware: bool,
 }
 
 /// Header that follows the `STREAM_FILE` tag in either direction.
@@ -520,6 +594,10 @@ pub struct FileHeader {
     /// rest by if it's cut off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fetch: Option<String>,
+    /// host -> client: when it was last changed (Unix seconds), so the rest of one cut off is
+    /// only added to the same file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modified: Option<u64>,
 }
 
 fn is_zero(n: &u64) -> bool {

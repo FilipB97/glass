@@ -32,6 +32,11 @@ pub fn display_name(bundle: &str) -> String {
 }
 
 #[cfg(not(target_os = "macos"))]
+pub fn computer_picture() -> Option<String> {
+    None
+}
+
+#[cfg(not(target_os = "macos"))]
 fn icon_data_url(_: &str) -> Option<String> {
     None
 }
@@ -110,7 +115,21 @@ mod mac {
         let path = app_path(bundle)?;
         // Drawn at the size wanted: app icons render lazily, and asking for the TIFF straight
         // away can get the blank placeholder instead.
-        let image = NSWorkspace::sharedWorkspace().iconForFile(&NSString::from_str(&path));
+        png(&NSWorkspace::sharedWorkspace().iconForFile(&NSString::from_str(&path)), size)
+    }
+
+    /// macOS's own picture of the Mac it's on, the right model in the right colour (base64 PNG).
+    pub fn computer_picture() -> Option<String> {
+        static PICTURE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+        PICTURE
+            .get_or_init(|| {
+                let image = objc2_app_kit::NSImage::imageNamed(&NSString::from_str("NSComputer"))?;
+                Some(base64::engine::general_purpose::STANDARD.encode(png(&image, 512)?))
+            })
+            .clone()
+    }
+
+    fn png(image: &objc2_app_kit::NSImage, size: u32) -> Option<Vec<u8>> {
         image.setSize(objc2_foundation::NSSize::new(size as f64, size as f64));
         let mut rect = objc2_foundation::NSRect::new(
             objc2_foundation::NSPoint::new(0.0, 0.0),

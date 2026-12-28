@@ -206,6 +206,9 @@ struct Pass {
     /// nobody's here to say yes again. Unused that long, or revoked, it ends ([`renew`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     renews: Option<u64>,
+    /// The owner's passkey let it in: a device of the owner's, not someone else's.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    own: bool,
 }
 
 /// A WebAuthn credential (ES256) bound to a guest pass.
@@ -256,6 +259,8 @@ pub struct Valid {
     pub passkey: Option<Passkey>,
     /// Let in by a link (not minted for a directory account by single sign-on or LDAP).
     pub from_link: bool,
+    /// Let in by the owner's passkey ([`mark_own`]).
+    pub own: bool,
 }
 
 /// The access file that sits next to the token file.
@@ -323,6 +328,16 @@ pub fn grant_standing_pass(path: &Path, grant: Duration, scope: Scope, device: &
     Ok(granted)
 }
 
+/// The owner's passkey said yes to this pass: it's a device of theirs.
+pub fn mark_own(path: &Path, pass: &str) -> Result<()> {
+    let hash = fingerprint(pass);
+    update(path, |store| {
+        if let Some(p) = store.passes.iter_mut().find(|p| p.hash == hash) {
+            p.own = true;
+        }
+    })
+}
+
 /// A standing pass's time isn't written again more often than this.
 const RENEW_SPACING: u64 = 24 * 3600;
 
@@ -370,6 +385,7 @@ pub fn grant_pass_for(
             account: account.map(|a| a.to_ascii_lowercase()),
             link: None,
             renews: None,
+            own: false,
         });
     })?;
     Ok(Granted {
@@ -449,6 +465,7 @@ pub fn redeem_link(path: &Path, code: &str, device: &str, ip: std::net::IpAddr) 
             account: None,
             link: Some(from),
             renews: None,
+            own: false,
         });
         granted = Some(Granted {
             pass: pass.clone(),
@@ -489,6 +506,7 @@ pub fn check_pass(path: &Path, pass: &str) -> Option<Valid> {
             scope: p.scope.clone(),
             passkey: p.passkey.clone(),
             from_link: p.account.is_none(),
+            own: p.own,
         })
 }
 

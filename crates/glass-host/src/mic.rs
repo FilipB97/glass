@@ -23,7 +23,7 @@ use glass_proto::{AUDIO_HEADER_LEN, KIND_MIC};
 
 pub fn supported() -> bool {
     if crate::testmode::enabled() {
-        return true;
+        return !crate::testmode::mic_missing();
     }
     #[cfg(target_os = "macos")]
     return mac::device().is_some();
@@ -60,6 +60,10 @@ pub enum Ask {
 /// with Glass (or BlackHole's official installer when this build has no driver). Linux:
 /// `pactl`, with the system's package manager. Windows: VB-CABLE's installer.
 pub fn install(ask: Ask) -> anyhow::Result<String> {
+    if crate::testmode::enabled() {
+        crate::testmode::install_mic();
+        return Ok("Glass Microphone is installed.".into());
+    }
     #[cfg(target_os = "macos")]
     return mac_install(ask);
     #[cfg(target_os = "linux")]

@@ -1,5 +1,6 @@
 //! Hardware H.264 / HEVC decoding with VideoToolbox, into IOSurface-backed pixel buffers
-//! that GPUI's Metal renderer draws as they are: no copy from decode to screen.
+//! that GPUI's Metal renderer (on iOS, a sample buffer layer) draws as they are: no copy from
+//! decode to screen.
 
 use std::ffi::c_void;
 use std::ptr::{self, NonNull};
@@ -37,8 +38,25 @@ pub fn hevc_supported() -> bool {
     unsafe { VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC) }
 }
 
+/// Whether this phone or tablet decodes HEVC Main 4:2:2 10 (the host's sharp-text profile):
+/// proved once, with a frame a Mac encoded. One viewer that can't takes it from them all.
+#[cfg(target_os = "ios")]
+pub fn rext_supported() -> bool {
+    static OK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *OK.get_or_init(|| {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let key: &[u8] = include_bytes!("testdata/hevc-422.bin");
+        let decoded = Arc::new(AtomicBool::new(false));
+        let d = decoded.clone();
+        hevc_supported()
+            && Decoder::new(key, true, Arc::new(move |p| d.store(p.is_some(), Ordering::Relaxed))).and_then(|dec| dec.decode(key, 0)).is_ok()
+            && decoded.load(Ordering::Relaxed)
+    })
+}
+
 /// Whether this Mac decodes HEVC Main 4:2:2 10 (the host's sharp-text profile) into a
 /// picture the window can draw: proved once, by encoding a frame and decoding it.
+#[cfg(target_os = "macos")]
 pub fn rext_supported() -> bool {
     static OK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *OK.get_or_init(|| {
@@ -83,6 +101,7 @@ pub fn rext_supported() -> bool {
     })
 }
 
+#[cfg(target_os = "macos")]
 impl Picture {
     /// The picture as a PNG (BT.709, full range: what the decoder was asked for).
     pub fn png(&self) -> Option<Vec<u8>> {
