@@ -1,6 +1,7 @@
 // Single sign-on (OpenID Connect) against a fake provider run by the test
 // (oidc-provider.mjs).
 
+import { createHash } from 'node:crypto';
 import { Host, expectVideo, test, expect } from './harness.mjs';
 import { fakeProvider } from './oidc-provider.mjs';
 
@@ -31,6 +32,42 @@ test('signs in with SSO and gets a pass that survives a reload', async ({ browse
     expect(passes.map((p) => p.device)).toEqual(['bob@corp.example']);
     const log = JSON.parse(host.cli('log', '--json')).connections;
     expect(log.some((e) => e.how === 'sso' && e.detail === 'sso bob@corp.example')).toBe(true);
+  } finally {
+    await host.stop();
+    await provider.close();
+  }
+});
+
+test('an app gets a code only it can trade for a pass, once', async () => {
+  const provider = await fakeProvider({ email: 'bob@corp.example' });
+  const host = await ssoHost(provider);
+  const go = (url, cookie) => fetch(url, { redirect: 'manual', headers: cookie ? { cookie } : {} });
+  const verifier = 'a-secret-the-app-keeps';
+  const signIn = async () => {
+    const start = await go(`${host.base}/sso/start?app=${createHash('sha256').update(verifier).digest('base64url')}`);
+    const cookie = start.headers.get('set-cookie').split(';')[0];
+    const provided = await go(start.headers.get('location'));
+    const done = await go(provided.headers.get('location'), cookie);
+    expect(done.status).toBe(302);
+    const to = new URL(done.headers.get('location'));
+    expect(`${to.protocol}//${to.host}`).toBe('web+glass://sso');
+    expect([...to.searchParams.keys()]).toEqual(['code']);
+    return to.searchParams.get('code');
+  };
+  const trade = (code, by) =>
+    fetch(`${host.base}/sso/app`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code, verifier: by }) });
+  try {
+    expect((await host.get('/config.json')).ssoApp).toBe(true);
+    const stolen = await signIn();
+    expect((await trade(stolen, 'a guess')).status).toBe(403);
+    expect((await trade(stolen, verifier)).status).toBe(403);
+    const code = await signIn();
+    const got = await trade(code, verifier);
+    expect(got.status).toBe(200);
+    expect((await got.json()).pass).toBeTruthy();
+    expect((await trade(code, verifier)).status).toBe(403);
+    expect(JSON.parse(host.cli('link', '--list', '--json')).passes.map((p) => p.device)).toEqual(['bob@corp.example']);
+    expect((await go(`${host.base}/sso/start?app=short`)).status).toBe(400);
   } finally {
     await host.stop();
     await provider.close();

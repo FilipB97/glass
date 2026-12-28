@@ -9,6 +9,32 @@ const say = (m) => process.stdout.write(`${JSON.stringify(m)}\n`);
 const session = 'fake-session';
 let started = false;
 
+/** A long answer, streamed as the real one does: steps, headings, lists, code and a table. */
+async function guide(text) {
+  const delta = (piece) => say({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: piece } }, parent_tool_use_id: null });
+  const step = (id, name, input, content) => {
+    say({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name, input }] }, parent_tool_use_id: null });
+    say({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content, is_error: false }] }, parent_tool_use_id: null });
+  };
+  step('g1', 'Read', { file_path: '/project/README.md' }, '# Garden\nWaters the plants.');
+  step('g2', 'Grep', { pattern: 'schedule', path: '/project/src' }, 'src/timer.js:12');
+  step('g3', 'Bash', { command: 'npm test' }, '12 passing');
+  const part = [
+    '## How the timer works', '', 'The timer checks the **soil** every hour, and opens the valve with `water()` when it’s dry:', '',
+    '```js', 'export function check(soil) {', '  if (soil.moisture < 0.3) water({ minutes: 5 });', '}', '```', '',
+    '- Dry soil gets five minutes', '- Rain in the forecast skips a day', '  - Set `skipRain` to turn that off', '',
+    '| Plant | Every |', '| --- | --- |', '| Basil | 1 day |', '| Cactus | 14 days |', '', '1. Open `config.json`', '2. Set `schedule`', '',
+  ].join('\n');
+  const parts = Number(text.match(/\d+/)?.[0] ?? 1);
+  const all = Array.from({ length: parts }, () => part).join('\n');
+  for (let i = 0; i < all.length; i += 12) {
+    delta(all.slice(i, i + 12));
+    await new Promise((r) => setTimeout(r, 8));
+  }
+  say({ type: 'assistant', message: { content: [{ type: 'text', text: all }] }, parent_tool_use_id: null });
+  say({ type: 'result', subtype: 'success', is_error: false, duration_ms: 14200, session_id: session });
+}
+
 readline.createInterface({ input: process.stdin }).on('line', (line) => {
   const m = JSON.parse(line);
   if (m.type === 'control_request' && m.request.subtype === 'initialize') {
@@ -39,6 +65,7 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
       say({ type: 'system', subtype: 'init', session_id: session, model: 'claude-test-1', cwd: process.cwd(), mcp_servers });
     }
     const text = m.message.content;
+    if (/^write a guide/i.test(text)) return guide(text);
     for (const piece of ['Looking ', 'into it.']) {
       say({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: piece } }, parent_tool_use_id: null });
     }

@@ -146,6 +146,8 @@ it('once the Mac’s password changes, it’s set up again', async ({ browser, h
   await expect(locked(page)).toHaveCount(0);
   expect(await unlocks(host)).toBe(0);
   await ask(page);
+  // The one from the first time may still be up.
+  await expect(toast(page, 'Passkey unlock is on')).toHaveCount(0);
   await enter(page, 'new');
   await expect(toast(page, 'Passkey unlock is on')).toBeVisible();
   await unlock(page);

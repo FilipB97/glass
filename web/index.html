@@ -542,6 +542,49 @@
     @media (max-width: 560px) {
       #chats { left: 0; right: 0; bottom: 0; width: auto; border-radius: 18px 18px 0 0; padding-bottom: env(safe-area-inset-bottom); }
     }
+    #hardware {
+      position: fixed; z-index: 26; top: calc(var(--top) + 56px); right: var(--right); bottom: max(10px, env(safe-area-inset-bottom));
+      width: min(420px, calc(100vw - 20px)); display: grid; grid-template-rows: auto minmax(0, 1fr); grid-template-columns: minmax(0, 1fr);
+      border-radius: var(--radius); overflow: hidden; animation: rise 300ms var(--ease-out); -webkit-user-select: text; user-select: text;
+    }
+    #hardware header { display: flex; align-items: center; gap: 4px; padding: 6px 6px 6px 14px; border-bottom: 1px solid var(--border); font-size: 13px; }
+    #hardware-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+    #hardware header button { padding: 5px 10px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text); font: inherit; cursor: pointer; }
+    #hardware header button:hover { background: var(--surface-hover); }
+    #hardware #hardware-back { font-size: 20px; line-height: 1; padding: 2px 10px 4px; margin-left: -8px; }
+    #hardware-body { overflow-y: auto; overscroll-behavior: contain; padding: 12px 14px 18px; display: flex; flex-direction: column; gap: 10px; outline: none; font-size: 13px; }
+    #hardware h3 { margin: 10px 0 4px; font-size: 12px; font-weight: 600; color: var(--text-dim); }
+    #hardware ul { list-style: none; margin: 0; padding: 0; }
+    #hardware ul ul { margin-left: 20px; }
+    #hardware svg { flex: none; width: 22px; height: 22px; fill: none; stroke: var(--text-dim); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+    .hw-row { display: flex; align-items: center; gap: 12px; width: calc(100% + 16px); margin: 0 -8px; padding: 8px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+    .hw-row:hover { background: var(--surface-hover); }
+    .hw-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; overflow-wrap: anywhere; }
+    .hw-name { font-weight: 550; }
+    .hw-detail, .hw-speed, .hw-fine, .hw-head p { color: var(--text-dim); }
+    .hw-speed { flex: none; font-variant-numeric: tabular-nums; }
+    .hw-speed.slow { color: var(--warn); }
+    .hw-level { display: block; height: 4px; margin-top: 4px; border-radius: 99px; background: var(--surface-active); overflow: hidden; }
+    .hw-level span { display: block; height: 100%; border-radius: inherit; background: var(--accent); transform-origin: left; }
+    .hw-fine { margin: 0; }
+    .hw-problem { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border: 1px solid rgb(242 193 78 / 0.5); border-radius: var(--radius-sm); background: rgb(242 193 78 / 0.08); color: var(--text); font: inherit; text-align: left; overflow-wrap: anywhere; }
+    .hw-problem.bad { border-color: color-mix(in srgb, var(--danger) 60%, transparent); background: color-mix(in srgb, var(--danger) 10%, transparent); }
+    .hw-problem span { color: var(--text-dim); }
+    button.hw-problem { cursor: pointer; }
+    button.hw-problem:hover { background: rgb(242 193 78 / 0.14); }
+    .hw-head { display: flex; align-items: center; gap: 12px; }
+    #hardware .hw-head svg { width: 32px; height: 32px; }
+    .hw-head h2 { margin: 0; font-size: 16px; overflow-wrap: anywhere; }
+    .hw-head p { margin: 2px 0 0; }
+    .hw-facts { margin: 0; }
+    .hw-facts div { display: flex; justify-content: space-between; gap: 16px; padding: 8px 0; border-bottom: 1px solid var(--border); }
+    .hw-facts dt { color: var(--text-dim); }
+    .hw-facts dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
+    @media (max-width: 560px) {
+      #hardware { left: 0; right: 0; bottom: 0; width: auto; border-radius: 18px 18px 0 0; padding-bottom: env(safe-area-inset-bottom); }
+      #hardware header button { min-height: 40px; }
+      .hw-row { padding-block: 11px; }
+    }
     #chats header {
       display: flex; align-items: center; gap: 4px; padding: 6px 6px 6px 14px; border-bottom: 1px solid var(--border);
       font-size: 13px; color: var(--text-dim);
@@ -1087,6 +1130,15 @@
       <textarea rows="1" aria-label="Message to the agent" placeholder="What should it do?" enterkeyhint="send"></textarea>
       <button type="submit" aria-label="Send" title="Send"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
     </form>
+  </section>
+  <section id="hardware" class="glass hidden" aria-labelledby="hardware-title">
+    <header>
+      <ui-button><button id="hardware-back" type="button" class="hidden" aria-label="All hardware" title="All hardware">‹</button></ui-button>
+      <span id="hardware-title">Hardware</span>
+      <ui-button><button id="hardware-again" type="button">Refresh</button></ui-button>
+      <ui-button><button id="hardware-close" type="button">Hide</button></ui-button>
+    </header>
+    <div id="hardware-body" tabindex="-1"></div>
   </section>
   <div id="agent-dock">
   <div id="call-bar" class="glass hidden" role="group" aria-label="Call">

@@ -180,8 +180,11 @@ test('signs in with a directory (LDAP) account', async ({ browser }) => {
     host.cli('acl', 'add', 'group:eng', '--view-only');
     await host.start();
     const page = await (await browser.newContext()).newPage();
-    await page.goto(host.url({ token: false }));
-    await expect(page.locator('#ldap')).toBeVisible();
+    // Docker's new network can still be coming up, and Chrome drops what it was loading when it does.
+    await expect(async () => {
+      await page.goto(host.url({ token: false }));
+      await expect(page.locator('#ldap')).toBeVisible();
+    }).toPass({ timeout: 30_000 });
     await page.locator('#ldap input[name="ldap-user"]').fill('ana');
     await page.locator('#ldap input[name="ldap-password"]').fill('wrong');
     await page.locator('#ldap-submit').click();

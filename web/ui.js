@@ -239,7 +239,7 @@ function formatClock(s) {
   return m < 60 ? `${m}:${two(s % 60)}` : `${Math.floor(m / 60)}:${two(m % 60)}:${two(s % 60)}`;
 }
 
-export function createUI({ onOpenMachines, onSelectMachine, onWakeMachine = () => {}, onSelectDisplay, onSharp, onListWindows, onSelectWindow, onShortcut, shortcuts, swapCmdOption, onSwapCmdOption, ctrlAsCmd, onCtrlAsCmd, pcKeyboard, onPcKeyboard, onKeyboard, onUploadFiles, onRequestFiles, onAudio, onMic, onTalk = () => {}, onCamera = () => {}, onFullscreen, onToggleStats, onPrivacy, onUnlockSetup, onRestart, onSas, onToken, onTerminal = () => {}, onOpenDevice = () => {}, onOpenMore = () => {}, onTrackpad = () => {}, onPad = () => {}, autoKeyboard = null, viewerKeys = null, onExtend = () => {}, resolution = 'auto', onResolution, lowData = false, onLowData, fitSizes = () => [], deviceName = () => 'device' }) {
+export function createUI({ onOpenMachines, onSelectMachine, onWakeMachine = () => {}, onSelectDisplay, onSharp, onListWindows, onSelectWindow, onShortcut, shortcuts, swapCmdOption, onSwapCmdOption, ctrlAsCmd, onCtrlAsCmd, pcKeyboard, onPcKeyboard, onKeyboard, onUploadFiles, onRequestFiles, onAudio, onMic, onTalk = () => {}, onCamera = () => {}, onFullscreen, onToggleStats, onPrivacy, onUnlockSetup, onHardware = () => {}, onRestart, onSas, onToken, onTerminal = () => {}, onOpenDevice = () => {}, onOpenMore = () => {}, onTrackpad = () => {}, onPad = () => {}, autoKeyboard = null, viewerKeys = null, onExtend = () => {}, resolution = 'auto', onResolution, lowData = false, onLowData, fitSizes = () => [], deviceName = () => 'device' }) {
   const toolbar = $('toolbar');
   const keys = $('keys');
   const menus = Object.fromEntries(['machines', 'displays', 'shortcuts', 'more', 'ports', 'device'].map((name) => [
@@ -812,6 +812,9 @@ export function createUI({ onOpenMachines, onSelectMachine, onWakeMachine = () =
     if (unlockAvailable) {
       items.push(menuItem('Passkey unlock…', 'Face ID or fingerprint', () => onUnlockSetup?.()));
     }
+    if (hardwareAvailable) {
+      items.push(menuItem('Hardware', "What's inside and plugged in", () => onHardware()));
+    }
     if (consoleUrl) {
       items.push(menuItem('Console', 'Links, people and settings', () => open(consoleUrl, '_blank', 'noopener')));
     }
@@ -830,6 +833,7 @@ export function createUI({ onOpenMachines, onSelectMachine, onWakeMachine = () =
   let padActive = false;
   let unlockNow; // the screen is locked, and this opens it
   let unlockAvailable = false; // owner of a Mac, and this page can have passkeys
+  let hardwareAvailable = false; // owner, and the host can read what it's made of
   let consoleUrl; // the owner's console (/admin/), from the Computer menu
   let extendAvailable = false; // owner, and the host can add a display
   let extended = false; // this device is a second display now
@@ -998,6 +1002,10 @@ export function createUI({ onOpenMachines, onSelectMachine, onWakeMachine = () =
       privacyAvailable = privacy;
       isOwner = owner;
       consoleUrl = owner ? url : undefined;
+      renderMore();
+    },
+    setHardwareAvailable(on) {
+      hardwareAvailable = on;
       renderMore();
     },
     setPrivacyOn(on) {
