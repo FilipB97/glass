@@ -209,6 +209,14 @@ final class ComputerUITests: XCTestCase {
         sleep(1)
         app.buttons["More"].tap()
         sleep(1)
-        XCTAssertFalse(app.buttons["Computer"].exists)
+        // (Its notifications are for a guest too.)
+        let computer = app.buttons["Computer"]
+        if computer.exists {
+            computer.tap()
+            XCTAssert(app.buttons["Notifications"].waitForExistence(timeout: 5))
+        }
+        for owners in ["Hardware", "Web ports", "Restart", "Unlock with"] {
+            XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", owners)).firstMatch.exists, owners)
+        }
     }
 }

@@ -30,6 +30,7 @@ struct KeyRow: View {
                     LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing).frame(width: 18)
                 }
             }
+            DictateButton(key: session.tools.dictation)
             Button { session.show(keyboard: false) } label: {
                 Image(systemName: "keyboard.chevron.compact.down")
                     .font(.headline)

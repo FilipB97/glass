@@ -1,8 +1,8 @@
 import SwiftUI
 
-/// The microphone to hold. Among the session's buttons, or next to a field.
+/// The microphone to hold. Among the session's buttons, on the keyboard's own row, or next to a field.
 struct DictateButton: View {
-    enum Look { case deck, side(CGFloat), field }
+    enum Look { case deck, side(CGFloat), key, field }
     let tool: DictationTools
     let look: Look
     let place: DictationTools.Place
@@ -12,6 +12,7 @@ struct DictateButton: View {
     init(tool: DictationTools, width: CGFloat? = nil) {
         (self.tool, look, place) = (tool, width.map(Look.side) ?? .deck, tool.computer)
     }
+    init(key tool: DictationTools) { (self.tool, look, place) = (tool, .key, tool.computer) }
     init(tool: DictationTools, field: DictationTools.Place) {
         (self.tool, look, place) = (tool, .field, field)
     }
@@ -48,6 +49,9 @@ struct DictateButton: View {
         case .side(let width):
             icon.font(.system(size: 18, weight: .medium))
                 .frame(minWidth: width, maxWidth: width, minHeight: 44, idealHeight: 48, maxHeight: 48)
+        case .key:
+            icon.font(.headline).frame(width: 48, height: 44)
+                .background(Color(uiColor: .secondarySystemBackground), in: .rect(cornerRadius: 11))
         case .field:
             icon.font(.body.weight(.medium)).frame(width: 40, height: 44).opacity(enabled ? 1 : 0.35).dynamicTypeSize(...DynamicTypeSize.xxLarge)
         }

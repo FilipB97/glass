@@ -104,6 +104,33 @@ final class DictationUITests: XCTestCase {
         XCTAssertFalse(mic.contains(#""on":true"#), mic)
     }
 
+    /// On the keyboard's own row, left of the one that hides it. The keyboard stays.
+    @MainActor func testFromTheKeyboardsRow() async throws {
+        // (The first of two taps takes a line with it.)
+        open("Said while typing.|Tapped.|And more.")
+        app.buttons["Keyboard"].firstMatch.tap()
+        let hide = app.buttons["Hide the keyboard"]
+        XCTAssert(hide.waitForExistence(timeout: 5))
+        sleep(1)
+        // (iOS's own keyboard has one too, further down.)
+        let mic = try XCTUnwrap(app.buttons.matching(identifier: "Dictate").allElementsBoundByIndex.first { abs($0.frame.midY - hide.frame.midY) < 4 })
+        XCTAssertLessThan(mic.frame.maxX, hide.frame.minX + 1)
+        XCTAssertGreaterThan(mic.frame.maxX, hide.frame.minX - 20)
+        hold(mic, 2.5, shoot: "row")
+        try await expect("Said while typing.")
+        XCTAssert(hide.exists)
+        shoot("row-after")
+        mic.doubleTap()
+        let done = app.buttons["Finish dictation"]
+        XCTAssert(done.waitForExistence(timeout: 3))
+        XCTAssert(done.isHittable)
+        sleep(1)
+        done.tap()
+        try await expect("Said while typing. And more.")
+        hide.tap()
+        XCTAssert(hide.waitForNonExistence(timeout: 3))
+    }
+
     @MainActor func testTapsKeepingItOnAndCancelling() async throws {
         open("Kept on until the end.|Never mind.|Slid away.")
         button.tap()

@@ -61,3 +61,18 @@ struct OpenComputer: OpenIntent {
         return .result()
     }
 }
+
+/// The button on a widget: the computers are looked at again, now, without opening Glass. (A
+/// "live activity" intent only because iOS runs those in the app, which is what knows the way to them.)
+struct LookAgain: LiveActivityIntent {
+    static let title: LocalizedStringResource = "Refresh Computers"
+    static let description = IntentDescription("Gets each computer’s screen and how it’s doing, for the widgets.")
+
+    /// Set by the app. Nil in the widgets' own process.
+    @MainActor static var look: (() async -> Void)?
+
+    @MainActor func perform() async throws -> some IntentResult {
+        await Self.look?()
+        return .result()
+    }
+}

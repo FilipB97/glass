@@ -8,7 +8,7 @@ import WidgetKit
 /// Spotlight's computers, the icon's menu. They're seen only while the app isn't, so it's
 /// written when the app goes away.
 enum Outside {
-    /// iOS decides when, a few times a day at most: the computers are looked at again for the widgets.
+    /// iOS decides when, four times an hour at the very most: the computers are looked at again for the widgets.
     static let look = "dev.glassdesk.app.look"
     /// The computer a session is connected to.
     static var live: String?
@@ -145,14 +145,15 @@ enum Outside {
             // Nobody has a widget: nothing to look for.
             guard let widgets = try? await WidgetCenter.shared.currentConfigurations(), !widgets.isEmpty else { return }
             let ask = BGAppRefreshTaskRequest(identifier: look)
-            ask.earliestBeginDate = .now + 30 * 60
+            ask.earliestBeginDate = .now + 15 * 60
             try? BGTaskScheduler.shared.submit(ask)
         }
     }
 
     static func lookAgain(_ home: HomeModel) async {
         askToLook()
-        guard home.session == nil else { return }
+        // One that's open keeps its own picture, while it's on the screen.
+        guard home.session == nil || UIApplication.shared.applicationState == .background else { return }
         await home.lookOnce()
         publish(home)
     }

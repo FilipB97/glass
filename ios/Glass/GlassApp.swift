@@ -10,7 +10,9 @@ struct GlassApp: App {
         Native.start()
         Outbox.empty()
         Parcel.tidy()
-        _home = State(wrappedValue: HomeModel())
+        let home = HomeModel()
+        _home = State(wrappedValue: home)
+        LookAgain.look = { await Outside.lookAgain(home) }
         Bell.shared.start()
     }
 

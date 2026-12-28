@@ -1,3 +1,4 @@
+import AppIntents
 import SwiftUI
 import WidgetKit
 
@@ -23,7 +24,7 @@ struct ComputerFace: View {
 
     private func small(_ c: Card) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Screen(card: c, picture: moment.pictures[c.id])
+            Screen(card: c, picture: moment.pictures[c.id]).overlay(alignment: .topTrailing) { Again() }
             NameAndState(card: c, now: moment.date)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
@@ -31,7 +32,7 @@ struct ComputerFace: View {
 
     private func medium(_ c: Card) -> some View {
         HStack(spacing: 16) {
-            Screen(card: c, picture: moment.pictures[c.id]).aspectRatio(1.35, contentMode: .fit)
+            Screen(card: c, picture: moment.pictures[c.id]).overlay(alignment: .topTrailing) { Again() }.aspectRatio(1.35, contentMode: .fit)
             VStack(alignment: .leading, spacing: 0) {
                 NameAndState(card: c, now: moment.date)
                 Spacer(minLength: 6)
@@ -44,7 +45,7 @@ struct ComputerFace: View {
 
     private func large(_ c: Card) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            Screen(card: c, picture: moment.pictures[c.id])
+            Screen(card: c, picture: moment.pictures[c.id]).overlay(alignment: .topTrailing) { Again() }
             NameAndState(card: c, now: moment.date, big: true)
             if c.shown(moment.date) { Numbers(card: c, now: moment.date) }
         }
@@ -153,6 +154,7 @@ private struct Screen: View {
             }
             .clipShape(shape)
             .privacySensitive()
+            .invalidatableContent()
             .accessibilityHidden(true)
     }
 }
@@ -192,6 +194,7 @@ private struct Numbers: View {
                 if let free = card.diskFree { row("Disk", "\((free >= 1_000_000_000 ? free / 1_000_000_000 * 1_000_000_000 : free).formatted(.byteCount(style: .file))) free") }
             }
             .privacySensitive()
+            .invalidatableContent()
         }
     }
 
@@ -209,6 +212,19 @@ private struct Numbers: View {
         }
         .font(.caption).lineLimit(1)
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// Looks again now. By itself iOS lets a widget do that only every so often.
+private struct Again: View {
+    var body: some View {
+        Button(intent: LookAgain()) {
+            Image(systemName: "arrow.clockwise").font(.caption.weight(.semibold)).foregroundStyle(.primary)
+                .frame(width: 28, height: 28).background(.regularMaterial, in: .circle)
+                .padding(6).contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Refresh")
     }
 }
 

@@ -210,7 +210,7 @@ final class SessionModel {
 
     func leave() {
         guard !left else { return }
-        if picture, wasLive, let last = screen.pictures.image() { Previews.keep(last, for: opening.id) }
+        keepPicture()
         show(keyboard: false)
         tools.leaving()
         end()
@@ -219,9 +219,16 @@ final class SessionModel {
         left = true
     }
 
+    /// What it shows now, for the home screen and the widgets.
+    private func keepPicture() {
+        if picture, wasLive, let last = screen.pictures.image() { Previews.keep(last, for: opening.id) }
+    }
+
     func went(_ phase: ScenePhase) {
         tools.went(phase)
         switch phase {
+        // On the way out: the widgets are written next.
+        case .inactive: if inFront { keepPicture() }
         case .background:
             away.went()
             // Nothing is heard from a computer that isn't on the screen (unless that was asked

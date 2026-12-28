@@ -21,6 +21,12 @@ final class OutsideUITests: XCTestCase {
         return String(decoding: try await URLSession.shared.data(for: r).0, as: UTF8.self)
     }
 
+    /// How many times the computer was looked at without being opened.
+    private func looks() async throws -> Int {
+        let all = try JSONSerialization.jsonObject(with: Data(try await ask("/test/records?kind=look").utf8)) as? [String: Any]
+        return (all?["records"] as? [Any])?.count ?? 0
+    }
+
     @MainActor private func shoot(_ name: String) {
         let shot = XCUIScreen.main.screenshot()
         if let dir = environment["GLASS_SHOTS"] { try? shot.pngRepresentation.write(to: URL(filePath: dir).appending(path: "\(name).png")) }
@@ -105,7 +111,7 @@ final class OutsideUITests: XCTestCase {
         let share = photos.buttons["Share"].firstMatch
         // Photos comes back to the photo it last showed, if there was one.
         if photo.waitForExistence(timeout: 10) { touch(photo) }
-        try need(share, 5, in: photos)
+        try need(share, 20, in: photos)
         touch(share)
         try shareToGlass(from: photos)
         try need(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Sent to'")).firstMatch, 20, in: app)
@@ -117,7 +123,10 @@ final class OutsideUITests: XCTestCase {
 
     /// Glass on the Home Screen, as an icon or as a widget.
     @MainActor private func onTheHomeScreen() throws -> XCUIElement {
-        let icon = home.icons.matching(NSPredicate(format: "label BEGINSWITH 'Glass' AND NOT label CONTAINS 'Runner'")).firstMatch
+        let all = home.icons.matching(NSPredicate(format: "label BEGINSWITH 'Glass' AND NOT label CONTAINS 'Runner'"))
+        // (An iPad's Dock has it as well, once it was open. That one can't be a widget.)
+        let which = all.allElementsBoundByIndex.firstIndex { $0.frame.midY < home.frame.height * 0.86 } ?? 0
+        let icon = all.element(boundBy: which)
         for _ in 0..<4 where !icon.isHittable { home.swipeLeft() }
         return try need(icon, in: home)
     }
@@ -146,6 +155,17 @@ final class OutsideUITests: XCTestCase {
         try need(app.buttons["Disconnect"].firstMatch, 25, in: app)
     }
 
+    @MainActor private func refresh(_ button: XCUIElement) async throws {
+        let before = try await looks()
+        button.tap()
+        var after = before
+        for _ in 0..<40 where after == before {
+            try await Task.sleep(for: .milliseconds(500))
+            after = try await looks()
+        }
+        XCTAssertGreaterThan(after, before, "the computer wasn't looked at")
+    }
+
     @MainActor func testAWidgetShowsAndOpensTheComputer() async throws {
         try meetTheComputer()
         // (One size: iOS takes a minute to settle after each.)
@@ -154,6 +174,11 @@ final class OutsideUITests: XCTestCase {
         app.terminate()
         let widget = try onTheHomeScreen()
         XCTAssert(widget.debugDescription.contains("Online"), widget.debugDescription)
+        // Looks again from there: Glass stays closed.
+        let again = widget.buttons["Refresh"]
+        XCTAssert(again.waitForExistence(timeout: 5), widget.debugDescription)
+        try await refresh(again)
+        XCTAssertNotEqual(app.state, .runningForeground)
         sleep(3)
         // (The Home Screen can miss a touch while it draws itself anew.)
         for _ in 0..<3 {
@@ -162,7 +187,9 @@ final class OutsideUITests: XCTestCase {
         }
         let opened = app.buttons["Disconnect"].firstMatch.waitForExistence(timeout: 25)
         XCUIDevice.shared.press(.home)
-        sleep(1)
+        sleep(3)
+        // With the computer still open in there, too.
+        if opened { try await refresh(again) }
         try turn(into: "App icon")
         XCTAssert(opened)
     }

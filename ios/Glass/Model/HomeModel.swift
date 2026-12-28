@@ -1,6 +1,7 @@
 import Foundation
 import Network
 import Observation
+import UIKit
 
 /// What a session is opened with.
 struct Opening: Identifiable, Hashable {
@@ -152,7 +153,7 @@ final class HomeModel {
     private func look(_ c: Computer, _ way: Way) async {
         if way.remote == nil, let key = NetworkCards.keys(c.id).first { learnMacs(key, way.target(c.name)) }
         // (One that doesn't answer keeps the picture it had.)
-        if let seen = try? await Native.peek(way.target(c.name), have: Store.previews ? Previews.hash(c.id) : nil), session == nil {
+        if let seen = try? await Native.peek(way.target(c.name), have: Store.previews ? Previews.hash(c.id) : nil), session == nil || UIApplication.shared.applicationState == .background {
             if let stats = seen.stats { Stats.heard(stats, from: c.id) }
             if let jpeg = seen.jpeg, let hash = seen.hash { await Previews.keep(jpeg, hash: hash, for: c.id) }
         }
