@@ -124,13 +124,35 @@ pub fn passkey_options() -> Result<Value> {
 /// Signs in with the passkey's answer (WebAuthn's response, as Android gives it and the iOS app writes it). Blocking.
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub fn with_passkey(answer: &Value) -> Result<()> {
-    let mut body = assertion(answer);
+    let mut body = whole(answer);
     body["name"] = crate::support::computer_name().chars().take(NAME_MAX).collect::<String>().into();
+    keep(&crate::remote::base(), &post("/api/app/session", body)?)
+}
+
+/// Deletes the account this app is signed in to, which its passkey agreed to. Blocking.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub fn delete_account(answer: &Value) -> Result<()> {
+    let (base, token) = session().context("Sign in first.")?;
+    let mut reply = agent()
+        .post(format!("{}/api/app/account/delete", base.trim_end_matches('/')))
+        .header("authorization", format!("Bearer {token}"))
+        .send_json(whole(answer))
+        .with_context(|| format!("reach {base}"))?;
+    let v: Value = reply.body_mut().read_json().unwrap_or_default();
+    ensure!(reply.status().is_success(), "{}", v["error"].as_str().unwrap_or("the server said no"));
+    let _ = std::fs::remove_file(session_file());
+    Ok(())
+}
+
+/// With whose passkey it is.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn whole(answer: &Value) -> Value {
+    let mut body = assertion(answer);
     // Password managers leave it out or empty when they have none.
     if let Some(user) = answer["response"]["userHandle"].as_str().filter(|u| !u.is_empty()) {
         body["userHandle"] = user.into();
     }
-    keep(&crate::remote::base(), &post("/api/app/session", body)?)
+    body
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]

@@ -20,6 +20,7 @@ jobs:
       host: ${{ steps.f.outputs.host }}
       site: ${{ steps.f.outputs.site }}
       android: ${{ steps.f.outputs.android }}
+      ios: ${{ steps.f.outputs.ios }}
       key: ${{ steps.passed.outputs.key }}
       linux-key: ${{ steps.passed.outputs.linux-key }}
       macos: ${{ steps.passed.outputs.macos }}
@@ -47,6 +48,16 @@ jobs:
               - 'site/**'
               - 'web/**'
               - 'tests/site/**'
+              - '.github/workflows/**'
+            ios:
+              - 'ios/**'
+              - 'crates/glass-ios/**'
+              - 'crates/glass-android/src/device.rs'
+              - 'crates/glass-proto/**'
+              - 'crates/glass-host/src/viewer/**'
+              - 'crates/glass-host/src/wire.rs'
+              - 'crates/glass-host/src/account/**'
+              - 'Cargo.*'
               - '.github/workflows/**'
             android:
               - 'android/**'
@@ -135,6 +146,25 @@ jobs:
       - run: node --test tests/site/site.test.mjs
       - run: node --test tests/site/accounts.test.mjs
       - run: node --test tests/site/push.test.mjs
+
+  ios:
+    needs: changes
+    if: needs.changes.outputs.ios == 'true'
+    name: iOS
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: aarch64-apple-ios-sim }
+      - uses: Swatinem/rust-cache@v2
+        with: { key: ios, save-if: "${{ github.ref == 'refs/heads/main' }}" }
+      - run: brew install xcodegen
+      - working-directory: ios
+        run: |
+          GLASS_TEAM= xcodegen
+          sim=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0].udid')
+          # Signed for this machine alone: without it, no keychain or folder is shared with the extensions.
+          xcodebuild -project Glass.xcodeproj -scheme Glass -destination "id=$sim" -derivedDataPath build -only-testing:GlassTests CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- test
 
   android:
     needs: changes

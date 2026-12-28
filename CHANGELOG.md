@@ -4,6 +4,11 @@ What changed in each release of Glass. `glass update` (or the Glass app) install
 
 ## Unreleased
 
+### iPhone and iPad app
+
+- **Notifications.** An agent needs you, someone asks to connect (Allow or Deny right from the notification), a message, activity, or a computer running low on disk space, even with Glass closed. Choose for each computer under … › Notifications. They're encrypted by the computer for your device alone: they pass through glassdesk.dev and Apple, and neither can read them. The computer needs this version of Glass too.
+- **Hear when a computer goes offline.** Off until you turn it on for that computer, under … › Notifications. It comes about four minutes after the computer went to sleep, shut down or lost its connection. Needs remote access on.
+
 ### Viewer
 
 - **⌃↑ opens Mission Control on a Mac you're connected to, and ⌃← and ⌃→ change spaces.** So do Glass's own Mission Control button and three fingers on the iPhone app. macOS had been ignoring them. (Update Glass on that Mac.)

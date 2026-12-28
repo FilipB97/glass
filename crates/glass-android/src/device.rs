@@ -1,4 +1,5 @@
-//! What the shared viewer asks of the device it's on, as the Kotlin app told it at startup.
+//! What the shared viewer asks of the device it's on, as the app told it at startup. (The iOS
+//! app, `crates/glass-ios`, compiles this same file.)
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -36,7 +37,7 @@ pub fn config_dir() -> PathBuf {
 }
 
 pub fn computer_name() -> String {
-    DEVICE.get().map(|d| d.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| "Android".into())
+    DEVICE.get().map(|d| d.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| if cfg!(target_os = "ios") { "iPhone" } else { "Android" }.into())
 }
 
 pub fn base() -> String {

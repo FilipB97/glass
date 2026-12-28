@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key><string>en</string>
+	<key>CFBundleDisplayName</key><string>Glass</string>
+	<key>CFBundleExecutable</key><string>$(EXECUTABLE_NAME)</string>
+	<key>CFBundleIdentifier</key><string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+	<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+	<key>CFBundleName</key><string>$(PRODUCT_NAME)</string>
+	<key>CFBundlePackageType</key><string>APPL</string>
+	<key>CFBundleShortVersionString</key><string>$(MARKETING_VERSION)</string>
+	<key>CFBundleVersion</key><string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>GlassBase</key><string>$(GLASS_BASE)</string>
+	<key>LSRequiresIPhoneOS</key><true/>
+	<key>CADisableMinimumFrameDurationOnPhone</key><true/>
+	<key>UIApplicationSceneManifest</key>
+	<dict><key>UIApplicationSupportsMultipleScenes</key><false/></dict>
+	<key>UIApplicationSupportsIndirectInputEvents</key><true/>
+	<key>UILaunchScreen</key>
+	<dict><key>UIColorName</key><string>Background</string></dict>
+	<key>UIRequiredDeviceCapabilities</key><array><string>arm64</string></array>
+	<key>UISupportedInterfaceOrientations</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+		<string>UIInterfaceOrientationLandscapeLeft</string>
+		<string>UIInterfaceOrientationLandscapeRight</string>
+	</array>
+	<key>UISupportedInterfaceOrientations~ipad</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+		<string>UIInterfaceOrientationPortraitUpsideDown</string>
+		<string>UIInterfaceOrientationLandscapeLeft</string>
+		<string>UIInterfaceOrientationLandscapeRight</string>
+	</array>
+	<key>UIFileSharingEnabled</key><true/>
+	<key>LSSupportsOpeningDocumentsInPlace</key><true/>
+	<key>LSApplicationQueriesSchemes</key><array><string>tailscale</string></array>
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
+	<array><string>dev.glassdesk.app.look</string></array>
+	<key>UIBackgroundModes</key>
+	<array><string>fetch</string></array>
+	<key>CFBundleURLTypes</key>
+	<array><dict>
+		<key>CFBundleURLName</key><string>dev.glassdesk.app</string>
+		<key>CFBundleURLSchemes</key><array><string>web+glass</string></array>
+	</dict></array>
+	<key>NSBonjourServices</key><array><string>_glass._tcp</string></array>
+	<key>NSLocalNetworkUsageDescription</key><string>Glass finds and connects to your computers on this Wi-Fi.</string>
+	<key>NSCameraUsageDescription</key><string>Glass scans the QR code your computer shows, to connect to it.</string>
+	<key>NSMicrophoneUsageDescription</key><string>So you can type by speaking, apps on your computer can hear you, and you can talk with someone there. Only while you turn it on.</string>
+	<key>NSSpeechRecognitionUsageDescription</key><string>Turns what you say into text to type. This happens on this device: your voice isn’t sent anywhere.</string>
+	<key>UIBackgroundModes</key><array><string>audio</string></array>
+	<key>NSFaceIDUsageDescription</key><string>To unlock your computers, and Glass if you lock it.</string>
+</dict>
+</plist>
