@@ -79,6 +79,8 @@ objc2-screen-capture-kit = "0.3.2"
 objc2-video-toolbox = "0.3.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# A look at the screen without a session (`peek`).
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
 ashpd = { version = "0.13", default-features = false, features = ["tokio", "screencast", "file_chooser"] }
 evdev = "0.13"
 pipewire = "0.10"
