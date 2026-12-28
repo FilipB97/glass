@@ -29,10 +29,15 @@ pub fn available() -> Option<String> {
 
 /// Why this copy can't update itself, if it can't: a policy turned updates off, or Glass
 /// was installed for everyone on the computer (the MSI), which the installer here can't
-/// replace: an administrator updates it, with the new MSI or winget.
+/// replace: an administrator updates it, with the new MSI or winget. Or it was built here
+/// (scripts/install-local.sh).
 pub fn blocked() -> Option<&'static str> {
     if !crate::policy::load().allows("updates") {
         return Some("Updates are managed by your organization.");
+    }
+    // The installer would put the official release next to it, without the changes made here.
+    if option_env!("GLASS_LOCAL_BUILD").is_some() {
+        return Some("Built from source on this Mac: update it with scripts/install-local.sh.");
     }
     #[cfg(windows)]
     if crate::platform::agent::machine_dir().is_some() {
