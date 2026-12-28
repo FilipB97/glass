@@ -103,6 +103,8 @@ async function route(request, env, ctx) {
   if (signal) {
     const [, kind, id] = signal;
     const target = new URL(`https://introducer/?role=${kind === 'host' ? 'host' : 'client'}&id=${id}`);
+    // What a computer's notes for its owner are signed for.
+    target.searchParams.set('site', url.origin);
     const headers = new Headers(request.headers);
     headers.set('X-Client-IP', request.headers.get('CF-Connecting-IP') ?? '');
     return env.INTRODUCER.get(env.INTRODUCER.idFromName(id)).fetch(new Request(target, { headers }));

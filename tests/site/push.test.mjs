@@ -41,6 +41,7 @@ before(async () => {
     APNS_KEY: apns.privateKey.export({ type: 'pkcs8', format: 'pem' }).replaceAll('\n', ''),
     APNS_KEY_ID: 'KEY1234567',
     PUSH_SECRET: 'test-push-secret',
+    OFFLINE_AFTER_MS: '2000',
   };
   wrangler = spawn(
     'npx',
@@ -193,6 +194,101 @@ test('a phone hears from a computer so many times a minute', async () => {
   assert.ok(all.includes(201) && all.at(-1) === 429, all.join(' '));
   // Another computer's are counted apart.
   assert.equal((await pc.send(await address(pc))).status, 201);
+});
+
+/** A computer's connection to the site, signed in (remote.rs). */
+async function connected() {
+  const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+  const raw = await crypto.subtle.exportKey('raw', pair.publicKey);
+  const id = b64(new Uint8Array(await crypto.subtle.digest('SHA-256', raw)).slice(0, 16));
+  const open = async () => {
+    const ws = new WebSocket(`ws://localhost:${PORT}/signal/host/${id}`);
+    await new Promise((ready, failed) => {
+      ws.addEventListener('error', failed);
+      ws.addEventListener('message', async ({ data }) => {
+        if (data === 'pong') return;
+        const m = JSON.parse(data);
+        if (m.t === 'challenge') {
+          const sig = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, pair.privateKey, Buffer.from(`glass-signal-v1\n${m.nonce}`));
+          ws.send(JSON.stringify({ t: 'auth', key: b64(raw), sig: b64(sig) }));
+        }
+        if (m.t === 'ready') ready();
+      });
+    });
+    return ws;
+  };
+  return open;
+}
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const note = async (mac, to, body = crypto.getRandomValues(new Uint8Array(300))) => ({ to, auth: await mac.sign(), body: b64(body) });
+const leave = (ws, notes) => ws.send(JSON.stringify({ t: 'whenOffline', notes }));
+const arrived = async (n) => {
+  for (let i = 0; i < 80 && sent.length < n; i++) await wait(100);
+  return sent.length;
+};
+
+test('a computer that goes away is told of once, with the note it left', async () => {
+  const mac = await Computer.make();
+  const open = await connected();
+  const body = crypto.getRandomValues(new Uint8Array(300));
+  let ws = await open();
+  leave(ws, [await note(mac, await address(mac), body)]);
+  // Still there, as far as its heartbeat says.
+  const beat = setInterval(() => ws.send('ping'), 300);
+  await wait(5000);
+  assert.equal(sent.length, 0);
+  clearInterval(beat);
+  ws.close();
+  // Back before anyone would miss it: an update, another network.
+  await wait(500);
+  ws = await open();
+  const again = setInterval(() => ws.send('ping'), 300);
+  await wait(4000);
+  assert.equal(sent.length, 0);
+  clearInterval(again);
+  ws.close();
+  assert.equal(await arrived(1), 1);
+  assert.deepEqual(Buffer.from(sent[0].json.m, 'base64url'), Buffer.from(body));
+  await wait(3000);
+  assert.equal(sent.length, 1, 'once');
+});
+
+test('one whose power went, with its connection left open, too', async () => {
+  const mac = await Computer.make();
+  const ws = await (await connected())();
+  leave(ws, [await note(mac, await address(mac))]);
+  assert.equal(await arrived(1), 1);
+  ws.close();
+});
+
+test('nothing goes out once it took its note back, or for a phone that isn’t its own', async () => {
+  const [mac, other] = [await Computer.make(), await Computer.make()];
+  const one = await (await connected())();
+  leave(one, [await note(mac, await address(mac))]);
+  await wait(200);
+  leave(one, []);
+  await wait(200);
+  one.close();
+  const two = await (await connected())();
+  leave(two, [await note(mac, await address(other)), { to: 'x' }, null, { to: 1, auth: 2, body: 3 }]);
+  await wait(200);
+  two.close();
+  await wait(4500);
+  assert.equal(sent.length, 0);
+});
+
+test('it is tried again when Apple can’t take it, and not for ever', async () => {
+  const mac = await Computer.make();
+  const ws = await (await connected())();
+  leave(ws, [await note(mac, await address(mac)), await note(mac, await address(mac, 'cd'.repeat(32)))]);
+  await wait(200);
+  says = [[503, 'ServiceUnavailable']];
+  ws.close();
+  assert.equal(await arrived(2), 2);
+  assert.equal(await arrived(3), 3);
+  assert.equal(sent[2].path, sent[0].path, 'only the one that failed');
+  await wait(3000);
+  assert.equal(sent.length, 3);
 });
 
 test('nothing about a phone or a computer is printed', () => {

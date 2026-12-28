@@ -3,7 +3,9 @@
 // any browser's push service (Web Push, crates/glass-host/src/push.rs), and this hands it on.
 //
 // What this can know. The message is encrypted by the computer for a key only that phone has
-// (RFC 8291); the phone opens it itself. Nothing is stored or logged: where a message goes is in
+// (RFC 8291); the phone opens it itself. Nothing is logged, and nothing
+// stored, but for the one note a computer may leave for when it goes offline (src/introducer.js),
+// encrypted like the rest. Where a message goes is in
 // its address, sealed with this site's secret, in the query, which the logs leave out
 // (redact_query_string in wrangler.jsonc). Don't console.log here.
 //
@@ -67,7 +69,7 @@ async function address(request, env) {
 }
 
 /** A computer: one encrypted message for the phone at `to`. */
-async function send(request, env, url) {
+export async function send(request, env, url) {
   const to = await open(env, url.searchParams.get('to') ?? '');
   // Gone, as far as a computer is concerned: it forgets it, and the app gets another.
   if (!to) return answer(404, 'no such address');
