@@ -112,9 +112,11 @@ final class SessionUITests: XCTestCase {
         app.buttons["More"].tap()
         sleep(1)
         // (On already, if a test before this one stopped halfway.)
-        if app.buttons["Sharp text"].isSelected {
-            app.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.95)).tap()
-        } else { app.buttons["Sharp text"].tap() }
+        if !app.buttons["Sharp text"].isSelected { app.buttons["Sharp text"].tap() }
+        XCTAssert(app.buttons["Sharp text"].isSelected)
+        shoot("menu-sharp")
+        // Away with it, by the picture that's left above it.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.15)).tap()
         sleep(2)
         let on = String(decoding: try await ask("/test/records?kind=sharp"), as: UTF8.self)
         XCTAssert(on.contains(#""on":true"#), on)
@@ -162,9 +164,9 @@ final class SessionUITests: XCTestCase {
         app.buttons["More"].tap()
         sleep(1)
         shoot("menu")
-        app.buttons["Pointer and keyboard"].tap()
+        app.buttons["Messages"].swipeUp()
         sleep(1)
-        shoot("menu-pointer")
+        shoot("menu-all")
         app.buttons["How it works"].tap()
         XCTAssert(app.buttons["Got it"].waitForExistence(timeout: 3))
         shoot("lesson")
@@ -178,11 +180,28 @@ final class SessionUITests: XCTestCase {
         shoot("home")
     }
 
+    @MainActor func testMoreWithLargeTextAndSideways() async throws {
+        open("-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXL")
+        app.more()
+        shoot("more-large")
+        app.buttons["Messages"].swipeUp()
+        sleep(1)
+        shoot("more-large-further")
+        open()
+        XCUIDevice.shared.orientation = .landscapeLeft
+        defer { XCUIDevice.shared.orientation = .portrait }
+        sleep(2)
+        app.more()
+        shoot("more-sideways")
+        app.buttons["Messages"].tap()
+        XCTAssert(app.navigationBars["Messages"].waitForExistence(timeout: 5))
+    }
+
     @MainActor func testUnlockingWithThisDevice() async throws {
         try await ask("/test/password?is=secret", "POST")
         try await ask("/test/locked?on=false", "POST")
         open("-GlassTrusting", "YES")
-        app.choose("Unlock with", in: "Computer")
+        app.choose("Unlock with")
         let field = app.secureTextFields["Mac password"]
         XCTAssert(field.waitForExistence(timeout: 5))
         sleep(1)

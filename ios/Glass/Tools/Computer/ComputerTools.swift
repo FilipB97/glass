@@ -176,13 +176,6 @@ final class ComputerTools: SessionTool {
     }
 }
 
-struct ComputerMenu: View {
-    let tool: ComputerTools
-    var body: some View {
-        if tool.offers { Button("Restart, privacy, recording…", systemImage: "power") { tool.session.tools.sheet = .computer } }
-    }
-}
-
 /// That it records, for as long as it does; and that it's about to go.
 struct ComputerOverlay: View {
     let tool: ComputerTools

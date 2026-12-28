@@ -180,12 +180,3 @@ final class HardwareTools: SessionTool {
     }
 }
 
-struct HardwareMenu: View {
-    let tool: HardwareTools
-
-    var body: some View {
-        if tool.available {
-            Button("Hardware", systemImage: "cpu") { tool.session.tools.sheet = .hardware }
-        }
-    }
-}

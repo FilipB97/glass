@@ -82,7 +82,7 @@ final class HardwareUITests: XCTestCase {
         app.launch()
         XCTAssert(app.buttons["Disconnect"].firstMatch.waitForExistence(timeout: 20))
         sleep(1)
-        app.choose("Hardware", in: "Computer")
+        app.choose("Hardware")
         XCTAssert(app.navigationBars["Hardware"].waitForExistence(timeout: 10))
     }
 

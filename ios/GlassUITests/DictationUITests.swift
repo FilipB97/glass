@@ -180,7 +180,7 @@ final class DictationUITests: XCTestCase {
         XCTAssertEqual(events.last?["keycode"] as? Int, 36)
         XCUIDevice.shared.orientation = .portrait
         sleep(2)
-        app.choose("Dictation", in: "Pointer and keyboard")
+        app.choose("Dictation")
         XCTAssert(app.navigationBars["Dictation"].waitForExistence(timeout: 5))
         // The sheet opens halfway: all of it.
         app.navigationBars["Dictation"].coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.3)).press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.05)))

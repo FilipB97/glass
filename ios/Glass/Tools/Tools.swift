@@ -146,47 +146,6 @@ final class Tools {
     func went(_ phase: ScenePhase) { for t in all { t.went(phase) } }
 }
 
-/// The tools' part of the session's menu, most wanted first. (Nothing here that changes by
-/// itself while it's open: the menu would miss taps.)
-struct ToolMenus: View {
-    let session: SessionModel
-
-    var body: some View {
-        let t = session.tools
-        DisplayMenu(tool: t.displays)
-        Section {
-            AgentMenu(tool: t.agents)
-            FileMenu(tool: t.files)
-            TerminalMenu(tool: t.terminal)
-        }
-        Section {
-            SoundMenu(tool: t.sound)
-            InputMenu(tool: t.input)
-        }
-    }
-}
-
-/// What's about the computer itself, one step further in the session's menu.
-struct ComputerMenus<More: View>: View {
-    let session: SessionModel
-    /// There's something in `more`.
-    let has: Bool
-    @ViewBuilder let more: More
-
-    var body: some View {
-        let t = session.tools
-        if has || t.hardware.available || t.terminal.ports.offered || t.notifications.host != nil || t.computer.offers {
-            Menu("Computer", systemImage: "desktopcomputer") {
-                HardwareMenu(tool: t.hardware)
-                PortsMenu(ports: t.terminal.ports, tools: t)
-                NotificationMenu(tool: t.notifications)
-                more
-                ComputerMenu(tool: t.computer)
-            }
-        }
-    }
-}
-
 /// What the tools show over the session. `picture`: where the computer's screen is.
 struct ToolOverlays: View {
     let session: SessionModel

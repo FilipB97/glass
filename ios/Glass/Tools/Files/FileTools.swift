@@ -440,15 +440,3 @@ final class FileTools: SessionTool {
     }
 }
 
-/// The one line in the session's menu.
-struct FileMenu: View {
-    let tool: FileTools
-
-    var body: some View {
-        if tool.canBrowse {
-            Button("Files", systemImage: "folder") { tool.session.tools.sheet = .files }
-        } else if tool.canGet {
-            Button("Get files…", systemImage: "arrow.down.document") { tool.choose() }
-        }
-    }
-}

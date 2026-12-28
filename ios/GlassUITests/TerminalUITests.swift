@@ -157,7 +157,7 @@ final class TerminalUITests: XCTestCase {
 
     @MainActor func testAWebPort() {
         open()
-        app.choose("Web ports", in: "Computer")
+        app.choose("Web ports")
         let field = app.textFields["Port"]
         XCTAssert(field.waitForExistence(timeout: 5))
         sleep(1)

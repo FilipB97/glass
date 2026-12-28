@@ -284,15 +284,6 @@ final class DisplayTools: SessionTool {
     }
 }
 
-/// Everything about displays, behind one line.
-struct DisplayMenu: View {
-    let tool: DisplayTools
-
-    var body: some View {
-        Button("Displays and windows…", systemImage: "display.2") { tool.session.tools.sheet = .displays }
-    }
-}
-
 struct DisplayOverlay: View {
     let tool: DisplayTools
     let picture: CGRect

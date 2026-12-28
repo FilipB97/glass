@@ -33,7 +33,7 @@ final class NotificationsUITests: XCTestCase {
         app.launch()
         XCTAssert(app.buttons["Disconnect"].firstMatch.waitForExistence(timeout: 20))
         sleep(1)
-        app.choose("Notifications", in: "Computer")
+        app.choose("Notifications")
         XCTAssert(app.switches["Allow notifications"].waitForExistence(timeout: 5))
         sleep(1)
     }

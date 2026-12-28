@@ -190,17 +190,6 @@ final class InputTools: SessionTool {
     private static func write(_ key: String, _ v: some Encodable) { UserDefaults.standard.set(try? JSONEncoder().encode(v), forKey: key) }
 }
 
-struct InputMenu: View {
-    let tool: InputTools
-
-    var body: some View {
-        Button(tool.drawing ? "Stop drawing" : "Draw on the screen", systemImage: "pencil.tip.crop.circle") { tool.draw(!tool.drawing) }
-        if tool.session.canInput, MouseCapture.possible {
-            Button("Capture mouse", systemImage: "cursorarrow.motionlines") { tool.capture(true) }
-        }
-    }
-}
-
 struct InputOverlay: View {
     let tool: InputTools
     let picture: CGRect

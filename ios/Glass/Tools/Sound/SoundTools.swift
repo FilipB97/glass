@@ -462,10 +462,3 @@ final class Camera {
     }
 }
 
-struct SoundMenu: View {
-    let tool: SoundTools
-
-    var body: some View {
-        Button(tool.title, systemImage: tool.canSee || tool.canTalk ? "person.wave.2" : "waveform") { tool.open() }
-    }
-}

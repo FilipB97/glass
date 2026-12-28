@@ -59,7 +59,7 @@ final class InputUITests: XCTestCase {
     @MainActor func testDrawingOnTheScreen() async throws {
         open()
         leaveControlsOpen()
-        app.choose("Draw on the screen")
+        app.choose("Draw")
         XCTAssert(app.buttons["Green pen"].waitForExistence(timeout: 3))
         app.buttons["Green pen"].tap()
         let at = { (x: Double, y: Double) in self.picture.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y)) }
@@ -175,7 +175,7 @@ final class InputUITests: XCTestCase {
         XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label == 'Tab' AND identifier != 'tab'")).count, 0)
         app.buttons["Hide the keyboard"].tap()
         sleep(1)
-        app.choose("Keyboard and shortcuts…", in: "Pointer and keyboard")
+        app.choose("Keyboard and shortcuts")
         XCTAssert(app.buttons["As they are"].waitForExistence(timeout: 3))
         app.buttons["As they are"].tap()
         app.buttons["Keys above the keyboard"].tap()
@@ -188,7 +188,7 @@ final class InputUITests: XCTestCase {
     @MainActor func testKeyboardSettingsWithLargeText() async throws {
         open("-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL")
         leaveControlsOpen()
-        app.choose("Keyboard and shortcuts…", in: "Pointer and keyboard")
+        app.choose("Keyboard and shortcuts")
         XCTAssert(app.buttons["As they are"].waitForExistence(timeout: 3))
         sleep(1)
         shoot("keyboard-large-text")

@@ -14,6 +14,7 @@ struct SessionScreen: View {
     @State private var settingUpUnlock = false
     @State private var photos: [PhotosPickerItem] = []
     @Environment(\.scenePhase) private var phase
+    @Environment(\.dynamicTypeSize) private var type
     @Environment(\.accessibilityReduceMotion) private var still
 
     init(_ opening: Opening, close: @escaping () -> Void) {
@@ -124,7 +125,7 @@ struct SessionScreen: View {
     private func leave() { session.leave() }
 
     private var menu: SessionMenu {
-        SessionMenu(session: session, photos: { choosingPhotos = true }, files: { choosingFiles = true }, unlock: { settingUpUnlock = true })
+        SessionMenu(session: session, type: type, photos: { choosingPhotos = true }, files: { choosingFiles = true }, unlock: { settingUpUnlock = true })
     }
 
     // MARK: Files to send: copied first, since the originals are only lent.
@@ -199,7 +200,7 @@ private struct Header: View {
             }
             .frame(maxWidth: .infinity, alignment: split ? .leading : .center)
             if split { Spacer().frame(maxWidth: .infinity) }
-            Menu { menu } label: { icon("ellipsis") }.accessibilityLabel("More")
+            MoreButton(menu: menu) { icon("ellipsis") }
         }
         .buttonStyle(.plain)
         .padding(.horizontal, 16)
@@ -433,7 +434,7 @@ private struct Controls: View {
                     item("Paste", "doc.on.clipboard") { session.paste() }
                 }
                 item(session.zoom > 1.01 ? "Fit" : "Fill", session.zoom > 1.01 ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right", on: session.zoom > 1.01) { session.toggleFill() }
-                Menu { menu } label: { icon("ellipsis") }.accessibilityLabel("More")
+                MoreButton(menu: menu) { icon("ellipsis") }
                 item("Hide the controls", leading ? "chevron.left" : "chevron.right") {
                     session.shortcuts = false
                     open = false
@@ -459,58 +460,6 @@ private struct Controls: View {
             .contentTransition(.symbolEffect(.replace))
             .frame(minWidth: Self.width, maxWidth: Self.width, minHeight: 44, idealHeight: 48, maxHeight: 48)
             .contentShape(.rect)
-    }
-}
-
-/// Everything that isn't needed every minute.
-struct SessionMenu: View {
-    @Bindable var session: SessionModel
-    let photos: () -> Void
-    let files: () -> Void
-    let unlock: () -> Void
-
-    var body: some View {
-        ToolMenus(session: session)
-        // (Short enough to show whole on a small iPhone: what's rarely changed is one step further.)
-        Section {
-            if session.canInput {
-                if session.tools.files.canGet {
-                    Menu("Send", systemImage: "square.and.arrow.up") {
-                        Button("Send photos", systemImage: "photo.on.rectangle", action: photos)
-                        Button("Send files", systemImage: "doc.badge.arrow.up", action: files)
-                    }
-                }
-                Menu("Pointer and keyboard", systemImage: "cursorarrow.and.square.on.square.dashed") {
-                    Picker("Touch", systemImage: "hand.point.up.left", selection: $session.trackpad) {
-                        Label("Move the pointer", systemImage: "cursorarrow").tag(true)
-                        Label("Tap directly", systemImage: "hand.tap").tag(false)
-                    }
-                    .pickerStyle(.inline)
-                    Section {
-                        Toggle("Trackpad only", systemImage: "rectangle.and.hand.point.up.left", isOn: $session.padOnly)
-                        Toggle("Reverse scrolling", systemImage: "arrow.up.arrow.down", isOn: $session.reverseScroll)
-                    }
-                    Section {
-                        Button("Keyboard and shortcuts…", systemImage: "keyboard") { session.tools.input.open(nil) }
-                        DictationMenu(tool: session.tools.dictation)
-                        Button("How it works", systemImage: "questionmark.circle") { session.explain = true }
-                    }
-                }
-            }
-            ComputerMenus(session: session, has: session.canSetUpUnlock) {
-                if session.canSetUpUnlock { Button("Unlock with \(FaceUnlock.kind)…", systemImage: FaceUnlock.icon, action: unlock) }
-            }
-        }
-        // (Nothing here that changes by itself: the open menu would miss taps.)
-        Section {
-            if session.canInput { Toggle("Sharp text", systemImage: "textformat.size", isOn: $session.sharp) }
-            Toggle("Sound", systemImage: "speaker.wave.2", isOn: $session.sound)
-            if UIDevice.current.userInterfaceIdiom == .phone {
-                let sideways = UIApplication.shared.scene?.effectiveGeometry.interfaceOrientation.isLandscape == true
-                Button(sideways ? "Turn upright" : "Turn sideways", systemImage: sideways ? "rectangle.portrait.rotate" : "rectangle.landscape.rotate") { session.turn(sideways: !sideways) }
-            }
-            if !session.canInput { Button("How it works", systemImage: "questionmark.circle") { session.explain = true } }
-        }
     }
 }
 

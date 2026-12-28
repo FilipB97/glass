@@ -44,10 +44,7 @@ final class DisplaysUITests: XCTestCase {
     }
 
     @MainActor private func sheet() {
-        if !app.buttons["More"].firstMatch.exists { app.buttons["Show the controls"].firstMatch.tap() }
-        app.buttons["More"].firstMatch.tap()
-        sleep(1)
-        app.buttons["Displays and windows…"].tap()
+        app.choose("Displays")
         XCTAssert(app.navigationBars["Displays"].waitForExistence(timeout: 5))
         sleep(3)
     }

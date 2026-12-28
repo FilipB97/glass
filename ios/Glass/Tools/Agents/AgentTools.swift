@@ -255,17 +255,3 @@ nonisolated struct AgentAsk: Decodable, Identifiable, Equatable {
     var no: String { kind == "help" ? "Can’t" : "Don’t Allow" }
 }
 
-struct AgentMenu: View {
-    let tool: AgentTools
-
-    var body: some View {
-        let tools = tool.session.tools
-        if tools.welcome.owns("chats") {
-            Button("Claude and Codex", systemImage: "sparkles") { tools.sheet = .chats }
-        }
-        Button("Messages", systemImage: "bubble.left.and.bubble.right") { tools.sheet = .talk }
-        if tool.owner && tool.status.stopped {
-            Button("Let agents work again", systemImage: "play") { tool.steer("allow") }
-        }
-    }
-}

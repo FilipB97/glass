@@ -1,24 +1,5 @@
 import SwiftUI
 
-struct TerminalMenu: View {
-    let tool: TerminalTools
-
-    var body: some View {
-        if tool.offered {
-            Button(tool.docked ? "Hide terminal" : "Terminal", systemImage: "apple.terminal") { if tool.docked { tool.hide() } else { tool.open() } }
-        }
-    }
-}
-
-struct PortsMenu: View {
-    let ports: WebPorts
-    let tools: Tools
-
-    var body: some View {
-        if ports.offered { Button("Web ports", systemImage: "network") { tools.sheet = .ports } }
-    }
-}
-
 /// The terminal with the whole screen.
 struct TerminalSheet: View {
     let tool: TerminalTools

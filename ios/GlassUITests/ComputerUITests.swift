@@ -32,7 +32,7 @@ final class ComputerUITests: XCTestCase {
     }
 
     @MainActor private func showSheet() {
-        app.choose("Restart, privacy", in: "Computer")
+        app.choose("Restart, privacy")
         XCTAssert(app.switches["Privacy screen"].waitForExistence(timeout: 5))
         sleep(1)
     }
@@ -210,11 +210,7 @@ final class ComputerUITests: XCTestCase {
         app.buttons["More"].tap()
         sleep(1)
         // (Its notifications are for a guest too.)
-        let computer = app.buttons["Computer"]
-        if computer.exists {
-            computer.tap()
-            XCTAssert(app.buttons["Notifications"].waitForExistence(timeout: 5))
-        }
+        XCTAssert(app.buttons["Displays"].exists)
         for owners in ["Hardware", "Web ports", "Restart", "Unlock with"] {
             XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", owners)).firstMatch.exists, owners)
         }

@@ -116,16 +116,6 @@ final class NotificationTools: SessionTool {
     }
 }
 
-struct NotificationMenu: View {
-    let tool: NotificationTools
-
-    var body: some View {
-        if tool.host != nil {
-            Button("Notifications", systemImage: "bell") { tool.session.tools.sheet = .notifications }
-        }
-    }
-}
-
 struct NotificationsSheet: View {
     let tool: NotificationTools
     @Environment(\.dismiss) private var dismiss

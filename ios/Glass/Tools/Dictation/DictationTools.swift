@@ -519,10 +519,3 @@ extension SessionModel {
     func enter() { with([Key.enter]) {} }
 }
 
-struct DictationMenu: View {
-    let tool: DictationTools
-
-    var body: some View {
-        if tool.offered { Button("Dictation", systemImage: "mic") { tool.session.tools.sheet = .dictation } }
-    }
-}
