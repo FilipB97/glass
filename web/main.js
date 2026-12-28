@@ -85,7 +85,8 @@ const isPC = /Linux|Windows|CrOS/.test(navigator.userAgent) && !/Android/.test(n
 const pcKeyboard = (storage((s) => s.getItem(PC_KEYBOARD_KEY)) ?? (isPC ? '1' : '0')) === '1';
 // Phones and iPads freeze hidden pages and have few hardware decoders, so a hidden tab
 // gives its decoders up at once (iPadOS reports itself as a Mac with a touchscreen).
-const mobile = /iPhone|iPad|Android/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+const appleTouch = /iPhone|iPad/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+const mobile = appleTouch || /Android/.test(navigator.userAgent);
 // Desktop browsers also call a window hidden whenever another one covers it (every Alt+Tab
 // to a maximized app on Windows). Keep streaming that long, so switching back is instant
 // instead of waiting for a keyframe and a new decoder.
@@ -397,6 +398,7 @@ const input = attachInput({
   swapCmdOption: storage((s) => s.getItem(SWAP_KEY)) === '1',
   ctrlAsCmd,
   pcKeyboard,
+  onScreenKeyboard: () => Boolean(keyBar?.up),
   onZoom: (s) => {
     zoomScale = s;
     queueViewport();
@@ -518,7 +520,7 @@ if (dictation.supported) {
     dictation.attach(b, () => ({ field: beside.querySelector(field) }));
   }
 }
-const keyBar = mobile ? createKeyBar({ keySink: document.getElementById('keys'), screens, sendCombo: (keys) => input.sendCombo(keys), K, storage, watch: (on) => control({ t: 'watchTextFocus', on }), onKeyboard: (area) => input.setVisible(area), dictate: keyDictate }) : null;
+const keyBar = mobile ? createKeyBar({ keySink: document.getElementById('keys'), screens, sendCombo: (keys) => input.sendCombo(keys), K, storage, watch: (on, look) => control({ t: 'watchTextFocus', on, look }), onKeyboard: (area) => input.setVisible(area), onCorrect: appleTouch ? (on) => input.setCorrection(on) : undefined, dictate: keyDictate }) : null;
 
 const ui = createUI({
   onOpenMachines: loadMachines,
@@ -1253,6 +1255,7 @@ function onControl(msg) {
       ui.setAudioAvailable(msg.audio);
       input.setHostOs(msg.host_os ?? 'macos');
       input.setViewerTyping(msg.features?.viewer_typing_v1);
+      input.setSecret(false);
       ui.setHostOs(msg.host_os ?? 'macos');
       applyKeyboard(msg.host_os ?? 'macos');
       keyBar?.setHostTells((msg.host_os ?? 'macos') !== 'linux');
@@ -1442,6 +1445,7 @@ function onControl(msg) {
       break;
     case 'textFocus':
       keyBar?.textFocus(msg.on);
+      input.setSecret(Boolean(msg.secret));
       dictation.focus(msg.secret);
       break;
     case 'privacy':

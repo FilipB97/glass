@@ -947,7 +947,10 @@
       display: grid; place-items: center;
     }
     #key-bar button:active { background: var(--surface-active); }
-    #key-bar .hide { color: var(--text-dim); }
+    #key-bar .hide, #key-bar .correct { color: var(--text-dim); }
+    #key-bar .correct[aria-pressed="true"] { color: var(--accent); }
+    /* One more than fits a small phone at full width. */
+    #key-bar:has(.correct) button { min-width: 38px; padding: 0 5px; }
     #key-bar svg { width: 18px; height: 18px; }
     #key-bar .dictate.dictating { color: var(--accent-ink); background: var(--accent); }
     .dictate { touch-action: none; -webkit-touch-callout: none; }

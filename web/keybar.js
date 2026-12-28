@@ -11,6 +11,7 @@ import './vendor/ui-sdk/web/toolbar.js';
 import './vendor/ui-sdk/web/button.js';
 
 const AUTO_KEY = 'glass.autoKeyboard';
+const CORRECT_KEY = 'glass.autocorrect';
 const REPEAT_DELAY_MS = 400;
 const REPEAT_EVERY_MS = 60;
 // The visible area shrinks at least this much when an on-screen keyboard is up.
@@ -20,13 +21,17 @@ const BAR_GAP_PX = 6; // under the row of keys (its margin)
 /**
  * @param onKeyboard  told what the on-screen keyboard leaves visible ({ top, bottom }, page
  *                    pixels) while it's up, and undefined once it's gone
+ * @param watch      (on, look) => void: asks the computer about the focus, `look` for right away
+ * @param onCorrect  told whether words are corrected as they're typed; only for keyboards that
+ *                   phone-typing.js knows
  * @param dictate    dictation's button, if this browser can do it: goes before the one that hides the keyboard
  */
-export function createKeyBar({ keySink, screens, sendCombo, K, storage, watch, onKeyboard = () => {}, dictate }) {
+export function createKeyBar({ keySink, screens, sendCombo, K, storage, watch, onKeyboard = () => {}, onCorrect, dictate }) {
   const vv = window.visualViewport;
   let auto = storage((s) => s.getItem(AUTO_KEY)) !== '0';
   let canInput = false;
   let hostTells = true; // the computer can say when a text field has the focus (not Linux)
+  let correct = Boolean(onCorrect) && storage((s) => s.getItem(CORRECT_KEY)) !== '0';
   let opened = false; // this brought the keyboard up (so it puts it away too)
   let baseline = vv?.height ?? innerHeight; // the visible height with no keyboard
   let pageHeight = innerHeight; // and the page's own
@@ -76,6 +81,33 @@ export function createKeyBar({ keySink, screens, sendCombo, K, storage, watch, o
     b.addEventListener('contextmenu', (e) => e.preventDefault());
     item(b);
   }
+  // Only where the computer says which fields are passwords.
+  const correcting = () => correct && hostTells;
+  const aa = document.createElement('button');
+  aa.type = 'button';
+  aa.className = 'correct';
+  aa.textContent = 'Aa';
+  aa.title = 'Autocorrect';
+  aa.setAttribute('aria-label', 'Autocorrect');
+  const applyCorrection = () => {
+    aa.setAttribute('aria-pressed', String(correct));
+    aa.parentElement.classList.toggle('hidden', !hostTells);
+    onCorrect(correcting());
+  };
+  aa.addEventListener('click', () => {
+    correct = !correct;
+    storage((s) => s.setItem(CORRECT_KEY, correct ? '1' : '0'));
+    applyCorrection();
+    // iOS looks at how a field corrects only when it gets the focus.
+    const was = opened;
+    refocus();
+    opened = was;
+    sendWatch();
+  });
+  if (onCorrect) {
+    item(aa);
+    applyCorrection();
+  }
   if (dictate) item(dictate);
   const hide = document.createElement('button');
   hide.type = 'button';
@@ -106,12 +138,15 @@ export function createKeyBar({ keySink, screens, sendCombo, K, storage, watch, o
   chip.addEventListener('pointerdown', (e) => e.preventDefault());
   const chipWrap = document.createElement('ui-button');
   chipWrap.append(chip);
-  chip.addEventListener('click', () => {
-    hideChip();
+  const refocus = () => {
     // Blur before inputmode: blurring sets it back to "none".
     keySink.blur();
     keySink.inputMode = '';
     keySink.focus({ preventScroll: true });
+  };
+  chip.addEventListener('click', () => {
+    hideChip();
+    refocus();
     opened = true;
   });
   document.body.append(bar, chipWrap);
@@ -124,6 +159,8 @@ export function createKeyBar({ keySink, screens, sendCombo, K, storage, watch, o
     // Some browsers shrink the page for the keyboard: the picture keeps its size, and slides.
     if (!up) pageHeight = innerHeight;
     screens.style.height = up && innerHeight < pageHeight ? `${pageHeight}px` : '';
+    // It may have come up over a password field the computer was never asked about.
+    if (up && bar.classList.contains('hidden')) sendWatch();
     bar.classList.toggle('hidden', !up);
     if (up) {
       hideChip();
@@ -159,7 +196,7 @@ export function createKeyBar({ keySink, screens, sendCombo, K, storage, watch, o
   }, { capture: true });
   screens.addEventListener('click', () => arm(), { capture: true });
 
-  const sendWatch = () => watch(armed());
+  const sendWatch = () => watch(armed() || (canInput && correcting()), correcting() && keyboardUp());
 
   return {
     /** Connected: whether this viewer can type at all. */
@@ -176,12 +213,15 @@ export function createKeyBar({ keySink, screens, sendCombo, K, storage, watch, o
     /** Whether the computer can say when a text field has the focus (Linux can't). */
     setHostTells(tells) {
       hostTells = tells;
+      if (onCorrect) applyCorrection();
       sendWatch();
       if (!tells) {
         hideChip();
         if (focused() && quiet()) keySink.blur();
       }
     },
+    /** The phone's keyboard is on the screen. */
+    get up() { return keyboardUp(); },
     get available() { return hostTells; },
     get auto() { return auto; },
     setAuto(on) {

@@ -4,6 +4,7 @@ import { Gesture, Input, Phase, gestureFields, penFields, textEvents } from './p
 import { MAC_KEYCODES, NAV_KEYS, charToKey, physicalCode, KVK_SHIFT } from './keymap.js';
 import { log } from './log.js';
 import { pastedFiles } from './clip-image.js';
+import { createPhoneTyping } from './phone-typing.js';
 import { pointsPerPx, scrollBatcher, wheelPixels } from './scroll.js';
 
 const LONG_PRESS_MS = 500;
@@ -56,12 +57,13 @@ const SHIFT_KEYCODES = [MAC_KEYCODES.ShiftLeft, MAC_KEYCODES.ShiftRight];
  * @param onMacCopy   (clip) => void, after ⌘C/⌘X: put its rich text or image here too
  * @param onPaste     ({ text, html?, image? }) => void, this device's clipboard, to paste on the Mac
  * @param onPasteFiles (File[]) => void, files copied on this device, to paste on the computer
+ * @param onScreenKeyboard () => whether a phone's own keyboard is on the screen
  * @param localShortcut (keydown) => action | undefined, Glass's own shortcuts (viewer-keys.js)
  * @param onLocalShortcut (action) => void, runs one
  */
 export function attachInput({
   screens, keySink, send: sendNow, control, nextClipboard, onMacCopy = () => {}, onPaste, onPasteFiles, localShortcut = () => undefined, onLocalShortcut, swapCmdOption = false,
-  ctrlAsCmd = true, pcKeyboard = false, macViewer = /Macintosh|Mac OS X/.test(navigator.userAgent), onZoom, onResize = () => {},
+  ctrlAsCmd = true, pcKeyboard = false, macViewer = /Macintosh|Mac OS X/.test(navigator.userAgent), onZoom, onResize = () => {}, onScreenKeyboard = () => false,
 }) {
   // With iPadOS set to turn the physical ⌘ key into ⌥ (so it can't claim ⌘Tab etc.),
   // swap them back here so the Mac gets the keys the user actually pressed.
@@ -424,6 +426,7 @@ export function attachInput({
     return true;
   }
   function sendCombo(keycodes) {
+    phoneTyping.forget();
     for (const keycode of keycodes) send(Input.KEY_DOWN, { keycode });
     for (const keycode of [...keycodes].reverse()) send(Input.KEY_UP, { keycode });
   }
@@ -1034,6 +1037,15 @@ export function attachInput({
     for (const bytes of textEvents(text)) send(Input.TEXT, { bytes });
   }
 
+  const phoneTyping = createPhoneTyping({
+    field: keySink,
+    keyboardUp: onScreenKeyboard,
+    type: typeText,
+    erase: () => tapKey(MAC_KEYCODES.Backspace, false),
+    enter: () => tapKey(MAC_KEYCODES.Enter, false),
+  });
+  screens.addEventListener('pointerdown', phoneTyping.forget, { capture: true });
+
   // Typing in Glass's own fields (token prompt, share link) stays local.
   const localField = (el) => el !== keySink && el?.matches?.('input, textarea');
 
@@ -1054,6 +1066,7 @@ export function attachInput({
     // otherwise move the caret in the empty key sink instead.
     if (e.isComposing) return;
     if (e.keyCode === 229 && !NAV_KEYS.has(physicalCode(e))) return;
+    if (phoneTyping.takes(e)) return;
     const code = codeOf(e);
     const keycode = MAC_KEYCODES[code];
     if (characterMode() && e.key === 'Dead' && !e.ctrlKey && !e.metaKey && !e.altKey
@@ -1156,6 +1169,7 @@ export function attachInput({
   document.addEventListener('paste', (e) => {
     if (localField(e.target)) return;
     e.preventDefault();
+    phoneTyping.forget();
     pasteHandled = true;
     clearTimeout(pasteTimer);
     if (performance.now() - pasteSentAt < LATE_PASTE_MS) {
@@ -1185,16 +1199,20 @@ export function attachInput({
   // key sink, which can't be stopped; what it settles on is typed, and the field emptied.
   let composed; // { text, at }: Safari can follow compositionend with the same insertText
   keySink.addEventListener('compositionend', (e) => {
+    if (phoneTyping.active()) return phoneTyping.repeat();
     typeText(e.data);
     composed = { text: e.data, at: performance.now() };
     keySink.value = '';
+    phoneTyping.forget();
   });
 
   // On-screen keyboard text (and anything else that bypassed keydown).
   keySink.addEventListener('beforeinput', (e) => {
     // Composition steps can't be cancelled; compositionend types the result.
     if (e.isComposing || /Composition/.test(e.inputType)) return;
+    if (phoneTyping.active() && phoneTyping.allows(e)) return;
     e.preventDefault();
+    if (phoneTyping.active()) return;
     switch (e.inputType) {
       case 'insertText':
       case 'insertReplacementText': {
@@ -1248,6 +1266,7 @@ export function attachInput({
     sendCombo,
     /** Words that were spoken: as they are, whatever keys are held here. */
     write(text) {
+      phoneTyping.forget();
       releaseAllKeys();
       text.split('\n').forEach((line, i) => {
         if (i) tapKey(MAC_KEYCODES.Enter, false);
@@ -1294,11 +1313,16 @@ export function attachInput({
       remapCtrl = on;
     },
     setHostOs(os) {
+      phoneTyping.forget();
       releaseAllKeys();
       macHost = os === 'macos';
       windowsHost = os === 'windows';
       viewerTyping = false;
     },
+    /** Whether the phone corrects what's typed on its own keyboard. */
+    setCorrection: phoneTyping.setOn,
+    /** Whether the computer's cursor is in a password field. */
+    setSecret: phoneTyping.setSecret,
     setViewerTyping(on) {
       releaseAllKeys();
       viewerTyping = Boolean(on);
