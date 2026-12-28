@@ -592,6 +592,10 @@ impl RemoteView {
                 // A PC's Ctrl does what ⌘ does here.
                 let prefs = crate::viewer::prefs::load(&self.session.target.dns);
                 self.swap.store(prefs.swap.unwrap_or(msg["host_os"] != "macos"), Ordering::Relaxed);
+                self.sharp = false;
+                if prefs.sharp == Some(true) && !self.low_data && msg["perms"]["input"] != false {
+                    self.session.control(json!({ "t": "sharp", "on": true }));
+                }
                 if msg["features"]["windows"].as_bool().unwrap_or(false) {
                     self.session.control(json!({ "t": "listWindows" }));
                 }
@@ -707,6 +711,11 @@ impl RemoteView {
                 self.transfer = None;
                 super::toast(window, cx, Err(anyhow::anyhow!("Couldn't send {}: {}", text("name"), text("error"))));
             }
+            "_downloadFailed" => {
+                self.transfer = None;
+                super::toast(window, cx, Err(anyhow::anyhow!("Couldn't get {}: {}", text("name"), text("error"))));
+            }
+            "_cancelled" => self.transfer = None,
             "nowPlaying" => self.now_playing = msg["info"]["title"].is_string().then(|| msg["info"].clone()),
             "sharp" => self.sharp = msg["mode"] != "off",
             "privacy" => self.privacy = msg["on"].as_bool().unwrap_or(false),
@@ -1168,7 +1177,7 @@ impl RemoteView {
             if !sharp && v.low_data {
                 v.set_low_data(false);
             }
-            v.session.control(json!({ "t": "sharp", "on": !sharp }));
+            v.set_sharp(!sharp);
         })];
         if self.feature("fit") && owner {
             picture.push(SheetRow::new("Fit this window", "Changes its display's shape while you're connected", Trail::Switch(self.fitted), |v, _, _| {
@@ -2191,12 +2200,18 @@ impl RemoteView {
         })
     }
 
+    /// Remembered for this computer, and asked for again on every connection.
+    fn set_sharp(&mut self, on: bool) {
+        crate::viewer::prefs::update(&self.session.target.dns, |p| p.sharp = Some(on));
+        self.session.control(json!({ "t": "sharp", "on": on }));
+    }
+
     fn set_low_data(&mut self, on: bool) {
         self.low_data = on;
         crate::viewer::prefs::update(&self.session.target.dns, |p| p.low_data = Some(on));
         // Sharp text asks for full size: the opposite.
         if on && self.sharp {
-            self.session.control(json!({ "t": "sharp", "on": false }));
+            self.set_sharp(false);
         }
         self.sent_viewport.clear();
         let (bounds, scale) = (self.bounds, self.scale);

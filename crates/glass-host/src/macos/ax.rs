@@ -22,6 +22,7 @@ const AX_NO_VALUE: AXError = -25212;
 
 /// AXValue types.
 const AX_POINT: u32 = 1;
+const AX_RECT: u32 = 3;
 const AX_SIZE: u32 = 2;
 
 #[repr(C)]
@@ -37,6 +38,7 @@ unsafe extern "C" {
     fn AXUIElementCreateSystemWide() -> *const c_void;
     fn AXUIElementCopyAttributeValue(element: *const c_void, attribute: *const c_void, value: *mut *const c_void) -> AXError;
     fn AXUIElementCopyMultipleAttributeValues(element: *const c_void, attributes: *const c_void, options: u32, values: *mut *const c_void) -> AXError;
+    fn AXUIElementCopyParameterizedAttributeValue(element: *const c_void, attribute: *const c_void, parameter: *const c_void, value: *mut *const c_void) -> AXError;
     fn AXUIElementCopyActionNames(element: *const c_void, names: *mut *const c_void) -> AXError;
     fn AXUIElementPerformAction(element: *const c_void, action: *const c_void) -> AXError;
     fn AXUIElementSetAttributeValue(element: *const c_void, attribute: *const c_void, value: *const c_void) -> AXError;
@@ -318,6 +320,41 @@ pub fn focus_takes_text() -> Option<bool> {
         Err(AX_NO_VALUE) => Some(false),
         Err(_) => None,
     }
+}
+
+/// Whether what has the keyboard is a password field (web pages' too).
+pub fn focus_is_password() -> bool {
+    let focused = key_app().and_then(|app| focused_in(&app).ok());
+    focused.and_then(|(el, _, _)| el.attr("AXSubrole").ok()?.string()).as_deref() == Some("AXSecureTextField")
+}
+
+/// Where the text cursor is, in global points (left, top, width, height). `None` where the app
+/// doesn't say; then a one-line field's own place will do.
+pub fn caret() -> Option<[f64; 4]> {
+    let (focused, role, _) = focused_in(&key_app()?).ok()?;
+    let bounds = || {
+        let range = focused.attr("AXSelectedTextRange").ok()?;
+        let mut out: *const c_void = std::ptr::null();
+        let n = name("AXBoundsForRange");
+        // SAFETY: valid element, name and AXValue; a returned value is ours to release.
+        let err = unsafe { AXUIElementCopyParameterizedAttributeValue(focused.0.ptr(), cf_ptr(&n), range.ptr(), &mut out) };
+        let value = (err == AX_OK).then(|| Cf::owned(out)).flatten()?;
+        let mut r = [0f64; 4];
+        // SAFETY: checked to be an AXValue holding a CGRect: four f64s.
+        let read = unsafe {
+            value.is(AXValueGetTypeID()) && AXValueGetType(value.ptr()) == AX_RECT && AXValueGetValue(value.ptr(), AX_RECT, r.as_mut_ptr().cast()) != 0
+        };
+        // Some answer with nothing at all, in the corner.
+        (read && r[3] > 0.0 && r.iter().all(|v| v.is_finite())).then_some(r)
+    };
+    bounds().or_else(|| {
+        if role == "AXTextArea" {
+            return None;
+        }
+        let (x, y) = focused.attr("AXPosition").ok()?.pair(AX_POINT)?;
+        let (_, h) = focused.attr("AXSize").ok()?.pair(AX_SIZE)?;
+        (h > 0.0 && h < 80.0).then_some([x, y, 0.0, h])
+    })
 }
 
 /// The app, window and element that have the keyboard, for an agent to know where its

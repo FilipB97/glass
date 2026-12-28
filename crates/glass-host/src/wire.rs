@@ -47,7 +47,7 @@ pub fn grant_hash(secret: &str) -> String {
 /// Whether `id` is the id of the computer with this public key. An app about to have a passkey
 /// open "that computer" asks first: the id came from whoever is at the other end, and another
 /// computer's would let them in there.
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
 pub fn is_id_of(id: &str, public_key: &str) -> bool {
     b64url_decode(public_key).is_some_and(|k| !k.is_empty() && id_for(&k) == id)
 }
@@ -120,6 +120,21 @@ pub fn private(ip: IpAddr) -> bool {
         // Unique local (fc00::/7) and link-local.
         IpAddr::V6(v6) => v6.segments()[0] & 0xfe00 == 0xfc00 || link_local(ip),
     }
+}
+
+/// What the host says about a TCP tunnel (`tunnel`; see `crate::tunnel`).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "op", rename_all = "camelCase")]
+pub enum ServerTunnel {
+    Opened { id: u64 },
+    /// Bytes from it, base64.
+    Data { id: u64, data: String },
+    /// This side closed (or never connected: `error` says why).
+    Closed {
+        id: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
 }
 
 #[cfg(test)]

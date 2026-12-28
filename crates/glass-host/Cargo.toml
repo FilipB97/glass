@@ -45,6 +45,8 @@ zeroize = "1.9"
 zip = { version = "7", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 mdns-sd = "0.21.7"
 if-addrs = "0.15.0"
+# How busy the computer is (stats.rs). The version GPUI has already.
+sysinfo = { version = "0.31.4", default-features = false, features = ["system", "network"] }
 
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
 gpui-kit = "0.8"
@@ -96,9 +98,12 @@ windows = { version = "0.62.2", features = [
     "Media_Control",
     "Storage_Streams",
     "UI_Notifications",
+    "Win32_Devices_Bluetooth",
     "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Devices_Display",
     "Win32_Devices_FunctionDiscovery",
+    "Win32_Devices_Properties",
+    "Win32_Devices_Usb",
     "Win32_Foundation",
     "Win32_Graphics_Direct3D",
     "Win32_Graphics_Direct3D_Fxc",
@@ -109,7 +114,10 @@ windows = { version = "0.62.2", features = [
     "Win32_Graphics_Gdi",
     "Win32_Media_Audio",
     "Win32_Media_MediaFoundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
     "Win32_NetworkManagement_WindowsFirewall",
+    "Win32_Networking_WinSock",
     "Win32_Security",
     "Win32_Security_Authentication_Identity",
     "Win32_Security_Authorization",
@@ -133,6 +141,7 @@ windows = { version = "0.62.2", features = [
     "Win32_System_Shutdown",
     "Win32_System_StationsAndDesktops",
     "Win32_System_SystemInformation",
+    "Win32_System_SystemServices",
     "Win32_System_Threading",
     "Win32_System_Time",
     "Win32_System_Variant",

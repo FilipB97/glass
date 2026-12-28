@@ -24,6 +24,7 @@ mod files;
 mod flow;
 mod forward;
 mod grants;
+mod hardware;
 // Only the Linux GPU encoders (va_encode) use it.
 #[cfg(target_os = "linux")]
 mod h264_vui;
@@ -84,6 +85,8 @@ mod support;
 mod tailscale;
 mod testmode;
 mod text_focus;
+mod peek;
+mod stats;
 mod thumbs;
 mod unattended;
 mod unlock;
@@ -1328,7 +1331,7 @@ async fn async_main(args: Args) -> Result<()> {
                         println!("No devices get notifications. Turn them on in a viewer: the bell in its toolbar.");
                     }
                     for s in subs {
-                        let kinds = [(s.kinds.chat, "messages"), (s.owner && s.kinds.asks, "questions"), (s.owner && s.kinds.activity, "activity")]
+                        let kinds = [(s.kinds.chat, "messages"), (s.owner && s.kinds.asks, "questions"), (s.owner && s.kinds.activity, "activity"), (s.owner && s.kinds.computer, "disk space")]
                             .into_iter()
                             .filter_map(|(on, k)| on.then_some(k))
                             .collect::<Vec<_>>()
@@ -1765,6 +1768,7 @@ async fn run_host(args: Args) -> Result<()> {
     // started at sign-in, does).
     if !signin::active() {
         update::watch();
+        push::watch_disk();
         if let Err(e) = ipc::serve() {
             tracing::warn!("CLI socket: {e:#}");
         }

@@ -172,12 +172,16 @@ pub async fn run(
                 // Who this is, for an app that remembers it (and finds it again over a VPN).
                 "self": crate::nearby::proof(cert_hash.as_deref(), tls_name.as_deref()),
                 "certHash": cert_hash,
+                // Apps may ask for a look at the screen (`crate::peek`).
+                "peek": true,
                 "version": version,
                 // For Wake-on-LAN from another host on this LAN.
                 "macs": crate::wol::own_macs(),
                 // The sign-in screen offers single sign-on.
                 "sso": crate::oidc::enabled(),
                 "ldap": crate::ldap::enabled(),
+                // An app can sign in with it too, and gets its pass back (`/sso/app`).
+                "ssoApp": true,
             })
         }
     };
@@ -950,7 +954,7 @@ async fn control(
         return Ok(());
     }
     let hello_ok = matches!(hello, Ok(Some(ClientMsg::Hello { .. })));
-    let (token, link, pass, hello_device, codecs, ua, hello_cursor, hello_acks, hello_ask, hello_grant) = match hello {
+    let (token, link, pass, hello_device, codecs, ua, hello_cursor, hello_picture, hello_peek, hello_act, hello_acks, hello_ask, hello_grant) = match hello {
         Ok(Some(ClientMsg::Hello {
             token,
             link,
@@ -959,11 +963,14 @@ async fn control(
             codecs,
             ua,
             cursor,
+            picture,
+            peek,
+            act,
             acks,
             ask,
             grant,
-        })) => (token, link, pass, device, codecs, ua, cursor, acks, ask, grant),
-        _ => (None, None, None, None, Vec::new(), None, false, false, false, None),
+        })) => (token, link, pass, device, codecs, ua, cursor, picture, peek, act, acks, ask, grant),
+        _ => (None, None, None, None, Vec::new(), None, false, false, None, None, false, false, None),
     };
     let mut device = crate::viewers::clean_device(hello_device.as_deref());
     let remote = ctx.relayed.is_some();
@@ -978,6 +985,18 @@ async fn control(
             detail: detail.into(),
         });
     };
+    // An answer from a notification: its key is the credential, and it's for that alone.
+    if let Some(act) = hello_act {
+        // (At the sign-in screen Glass runs as the system, with no devices of its own.)
+        let done = if crate::signin::active() { None } else { tokio::task::spawn_blocking(move || crate::push::take(&act)).await? };
+        if done.is_none() {
+            record_auth_failure(shared, peer);
+        }
+        control::write_json(&mut send, &ServerMsg::Acted { ok: done == Some(true) }).await?;
+        // The app hangs up once it has heard.
+        let _ = tokio::time::timeout(Duration::from_secs(10), ctx.conn.closed()).await;
+        return Ok(());
+    }
     let expected = control::load_or_create_token(&shared.token_file).unwrap_or_default();
     let access_file = crate::access::file_for(&shared.token_file);
     // An app link (or the pass one gave) is for that app alone, even on the owner's own
@@ -1061,7 +1080,8 @@ async fn control(
         && let Some(valid) = crate::access::check_pass(&access_file, p)
     {
         // A device the person here let in keeps its pass by using it.
-        renewed = crate::access::renew(&access_file, p);
+        // (A look at the screen is no visit.)
+        renewed = if hello_peek.is_none() { crate::access::renew(&access_file, p) } else { None };
         auth = Some(Auth::Guest {
             pass: p.clone(),
             expires: renewed.unwrap_or(valid.expires),
@@ -1110,6 +1130,7 @@ async fn control(
         control::write_json(&mut send, &ServerMsg::AccountPasskey { host: key.id(), origins: crate::wire::ANDROID_ORIGINS }).await?;
         let granted = if crate::actions::wait_grant(secret).await {
             crate::access::grant_standing_pass(&access_file, crate::access::MAX_GRANT, crate::access::Scope::default(), &device)
+                .and_then(|g| crate::access::mark_own(&access_file, &g.pass).map(|()| g))
                 .map_err(|e| warn!("{peer}: couldn't make a pass: {e:#}"))
                 .ok()
         } else {
@@ -1207,6 +1228,45 @@ async fn control(
         ctx.conn.close(1u32.into(), b"unauthorized");
         return Ok(());
     };
+    // The owner's own device: signed in as them, or let in by their passkey.
+    let own = match &auth {
+        Auth::Token | Auth::Tailnet => true,
+        Auth::Guest { pass, scope, .. } => *scope == crate::access::Scope::default() && crate::access::check_pass(&access_file, pass).is_some_and(|v| v.own),
+        Auth::TailnetGuest { .. } => false,
+    };
+    // Where every connection is asked about, a look would be one nobody heard of. At the
+    // sign-in screen there's nothing to see.
+    let may_peek = own && !crate::settings::load().ask_everyone && !crate::signin::active();
+    if let Some(want) = hello_peek {
+        let ok = may_peek && crate::posture::check(peer, remote, ua.as_deref()).await.is_ok();
+        let msg = if ok {
+            if crate::peek::worth_noting(&device) {
+                crate::connlog::append(&crate::connlog::Entry {
+                    start: crate::access::now(),
+                    secs: 0,
+                    device: device.clone(),
+                    how: match &auth { Auth::Token => "token", Auth::Tailnet => "tailnet", _ => "guest" }.into(),
+                    remote,
+                    peer: peer.to_string(),
+                    detail: "a look at the screen, for its list".into(),
+                });
+            }
+            let video = shared.video.clone();
+            let picture = want.picture;
+            let shot = tokio::task::spawn_blocking(move || picture.then(|| crate::peek::take(&video)).flatten());
+            let stats = tokio::task::spawn_blocking(crate::stats::read);
+            let (shot, stats) = (shot.await.ok().flatten(), stats.await.ok());
+            let changed = shot.as_ref().is_some_and(|s| s.hash != want.have);
+            let (hash, jpeg) = shot.map(|s| (s.hash, s.jpeg)).unzip();
+            ServerMsg::Peek { no: false, hash, jpeg: jpeg.filter(|_| changed), stats }
+        } else {
+            ServerMsg::Peek { no: true, hash: None, jpeg: None, stats: None }
+        };
+        control::write_json(&mut send, &msg).await?;
+        // The viewer hangs up once it has it all.
+        let _ = tokio::time::timeout(Duration::from_secs(10), ctx.conn.closed()).await;
+        return Ok(());
+    }
     if let Auth::Guest { pass, expires, new, .. } = &auth
         && (*new || renewed.is_some())
     {
@@ -1522,6 +1582,7 @@ async fn control(
         mic_install: perms.owner && !crate::mic::supported(),
         windows: shared.video.supports_windows() && !app_only,
         terminal,
+        terminal_keep: terminal,
         chats: terminal && perms.owner,
         restart: true,
         record: crate::recording::supported(),
@@ -1535,6 +1596,7 @@ async fn control(
         lossless: shared.video.supports_lossless()
             && !ctx.relayed.as_ref().is_some_and(|r| r.rtp_video),
         push: crate::push::public_key(),
+        push_app: true,
         browse: perms.owner && perms.files,
         nack: true,
         extend: (cfg!(target_os = "macos") || crate::testmode::enabled()) && !app_only,
@@ -1543,11 +1605,15 @@ async fn control(
         support: crate::support::is_host()
             || matches!(&auth, Auth::Guest { scope, .. } if scope.support),
         cursor: crate::cursor::active(),
+        peek: may_peek,
+        gestures: if crate::testmode::enabled() { crate::testmode::host_os() == "macos" } else { cfg!(target_os = "macos") },
+        pen_eraser: cfg!(any(target_os = "macos", windows)) || crate::testmode::enabled(),
         tunnels: terminal && perms.owner,
         resume: true,
         voice: perms.owner && crate::voice::supported(),
         camera: perms.owner && crate::camera::supported(),
         unlock: perms.owner && crate::unlock::supported(),
+        hardware: perms.owner && crate::hardware::supported(),
     };
     // Someone other than the owner is in: worth a notification on the owner's devices.
     if !perms.owner {
@@ -1609,6 +1675,17 @@ async fn control(
         tokio::spawn(async move {
             tokio::time::sleep(NOW_PLAYING_AFTER).await;
             let _ = tx.send(ServerMsg::NowPlaying { info });
+        });
+    }
+    // Also once the first picture is through.
+    if hello_picture {
+        let tx = ctx.ctl_tx.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(NOW_PLAYING_AFTER).await;
+            let _ = tokio::task::spawn_blocking(move || {
+                let _ = tx.send(ServerMsg::Device { model: crate::fleet::model().to_owned(), picture: crate::app_session::computer_picture() });
+            })
+            .await;
         });
     }
     for msg in crate::computer::snapshot() {
@@ -1680,6 +1757,7 @@ async fn control(
     let mut mic = crate::mic::Session::new(ctx.mic_on.clone());
     let mut voice = crate::voice::Session::new(ctx.mic_on.clone(), device.clone());
     let mut camera = crate::camera::Session::new(device.clone());
+    let mut hardware = crate::hardware::Session::new(perms.owner);
     let refuse = |msg: &str| {
         let _ = ctx.ctl_tx.send(ServerMsg::Error { msg: msg.into() });
     };
@@ -1786,15 +1864,20 @@ async fn control(
                     let _ = tx.send(ServerMsg::UploadStatus { key, have });
                 });
             }
+            ClientMsg::UploadCancel { .. } if !perms.files => {}
+            ClientMsg::UploadCancel { key, name, dir } => {
+                let owner = perms.owner;
+                tokio::task::spawn_blocking(move || files::upload_cancel(owner, &key, &name, dir.as_deref()));
+            }
             ClientMsg::DownloadClipboardFiles if !(perms.clipboard && perms.files) => {
                 refuse("Files and the clipboard are both needed to copy files from this computer.")
             }
             ClientMsg::DownloadClipboardFiles => {
-                let ctx = ctx.clone();
+                let (ctx, owner) = (ctx.clone(), perms.owner);
                 tokio::spawn(async move {
                     for path in files::clip_files::copied() {
-                        let sent = if path.is_dir() { files::send_folder(&ctx.conn, &path).await } else { files::send(&ctx.conn, &path).await };
-                        if let Err(e) = sent {
+                        let sent = if path.is_dir() { files::send_folder(&ctx.conn, &path, None).await } else { files::send(&ctx.conn, &path, owner).await };
+                        if let Err(e) = sent && !files::stopped(&e) {
                             let _ = ctx.ctl_tx.send(ServerMsg::Error { msg: format!("send {}: {e:#}", path.display()) });
                         }
                     }
@@ -1825,6 +1908,9 @@ async fn control(
                         tokio::task::spawn_blocking(crate::platform::wake_displays);
                     }
                     shared.video.request_keyframe(None);
+                }
+                if crate::testmode::enabled() {
+                    crate::testmode::record("video", serde_json::json!(on));
                 }
                 info!("{peer}: video {}", if on { "resumed" } else { "paused" });
             }
@@ -1975,11 +2061,11 @@ async fn control(
                 let ctx = ctx.clone();
                 tokio::spawn(async move {
                     let result = match crate::browse::resolve(&crate::browse::root(), &path) {
-                        Ok(p) if p.is_dir() => files::send_folder(&ctx.conn, &p).await,
+                        Ok(p) if p.is_dir() => files::send_folder(&ctx.conn, &p, Some(path)).await,
                         Ok(p) => files::send_from(&ctx.conn, &p, offset, Some(path)).await,
                         Err(e) => Err(e),
                     };
-                    if let Err(e) = result {
+                    if let Err(e) = result && !files::stopped(&e) {
                         let _ = ctx.ctl_tx.send(ServerMsg::Error { msg: format!("{e:#}") });
                     }
                 });
@@ -2019,12 +2105,12 @@ async fn control(
             }
             ClientMsg::PickFiles if !perms.files => refuse("Files are turned off for this link."),
             ClientMsg::PickFiles => {
-                let ctx = ctx.clone();
+                let (ctx, owner) = (ctx.clone(), perms.owner);
                 tokio::spawn(async move {
                     match files::pick().await {
                         Ok(paths) => {
                             for path in paths {
-                                if let Err(e) = files::send(&ctx.conn, &path).await {
+                                if let Err(e) = files::send(&ctx.conn, &path, owner).await && !files::stopped(&e) {
                                     let _ = ctx.ctl_tx.send(ServerMsg::Error {
                                         msg: format!("send {}: {e:#}", path.display()),
                                     });
@@ -2145,6 +2231,7 @@ async fn control(
             }
             ClientMsg::SelectWindow { id } => set_layout(&ctx, Layout::Window(id)).await?,
             ClientMsg::Annotate { stroke } => {
+                crate::testmode::record_annotation(&stroke);
                 if stroke.to_string().len() <= ANNOTATION_MAX {
                     let _ = shared.events.send(ServerMsg::Annotate {
                         sender: session_id,
@@ -2159,7 +2246,12 @@ async fn control(
             }
             ClientMsg::Media { .. } if !perms.input => refuse("This link is view only."),
             ClientMsg::Media { action, position } => crate::now_playing::command(&action, position),
-            ClientMsg::WatchTextFocus { on } => ctx.text_focus.set(on),
+            ClientMsg::WatchTextFocus { on, caret, look } => {
+                ctx.text_focus.set(on, caret);
+                if look {
+                    ctx.text_focus.poke(&ctx.ctl_tx, &ctx.shared);
+                }
+            }
             ClientMsg::Unlock(_) if !perms.input => refuse("This link is view only."),
             ClientMsg::Unlock(answer) => {
                 let (shared, tx, who) = (shared.clone(), ctx.ctl_tx.clone(), device.clone());
@@ -2213,6 +2305,11 @@ async fn control(
             ClientMsg::Camera { on } => {
                 if let Err(e) = camera.set(on, ctx.ctl_tx.clone()) {
                     refuse(&format!("{e:#}"));
+                }
+            }
+            ClientMsg::Hardware { on } => {
+                if !hardware.set(on, ctx.ctl_tx.clone()) {
+                    refuse(OWNER_ONLY);
                 }
             }
             // In a call the voice goes to the speakers, not a microphone.
@@ -2600,8 +2697,22 @@ async fn extend(ctx: &SessionCtx, session: u64, size: Option<[u32; 2]>, hidpi: b
             mine
         };
         let had = !old.is_empty();
-        if had {
-            tokio::task::spawn_blocking(move || drop(old)).await?;
+        // Even sizes (and even points, for Retina).
+        let size = size.map(|[w, h]| if hidpi { [w & !3, h & !3] } else { [w & !1, h & !1] });
+        // A new size for the same viewer (it turned): resize the display it has, so the
+        // windows on it stay there. One that can't be goes first (dropping it removes it).
+        let resized = tokio::task::spawn_blocking(move || {
+            let [w, h] = size?;
+            let [(owner, mut second)] = <[_; 1]>::try_from(old).ok()?;
+            second.resize_as(w, h, hidpi).inspect_err(|e| info!("can't resize the second display in place ({e:#}); making a new one")).ok()?;
+            Some((owner, second))
+        })
+        .await?;
+        if let Some((owner, second)) = resized {
+            let id = second.id;
+            info!("{peer}: second display resized to {}×{} (virtual display {id})", second.width, second.height);
+            EXTENDED.lock().unwrap().push((owner, second));
+            return try_layout(ctx, Layout::Single(Some(id))).await;
         }
         let Some([w, h]) = size else {
             if had {
@@ -2610,8 +2721,6 @@ async fn extend(ctx: &SessionCtx, session: u64, size: Option<[u32; 2]>, hidpi: b
             }
             return Ok(false);
         };
-        // Even sizes (and even points, for Retina).
-        let (w, h) = if hidpi { (w & !3, h & !3) } else { (w & !1, h & !1) };
         let created = tokio::task::spawn_blocking(move || {
             let display = crate::platform::virtual_display::VirtualDisplay::create_scaled(w, h, hidpi)?;
             display.place_right_of_main()?;
@@ -3242,6 +3351,9 @@ fn app_input(ctx: &SessionCtx, ev: &InputEvent, held: &std::collections::HashSet
         // Releases still go, so nothing stays held down.
         return matches!(ev, InputEvent::KeyUp { .. } | InputEvent::MouseUp { .. });
     }
+    if let InputEvent::Gesture { kind: glass_proto::GESTURE_SHOW_DESKTOP | glass_proto::GESTURE_APPS, .. } = ev {
+        return false;
+    }
     if let InputEvent::KeyDown { keycode } = *ev {
         let down = |set: &[u16]| set.iter().any(|k| held.contains(k));
         let leaves = (down(&CMD) && (keycode == TAB || keycode == SPACE || (down(&OPTION) && keycode == ESC)))
@@ -3377,11 +3489,12 @@ async fn uni_stream(ctx: SessionCtx, mut stream: RecvStream) -> Result<()> {
                         if let Some(text) = text.push(&ev) {
                             crate::computer::human_input();
                             type_viewer_text(&ctx, text).await;
+                            ctx.text_focus.poke(&ctx.ctl_tx, &ctx.shared);
                         }
                     }
                     Some(ev) => {
                         // A person clicking, typing or scrolling: agents wait for them.
-                        if matches!(ev, InputEvent::MouseDown { .. } | InputEvent::KeyDown { .. } | InputEvent::Scroll { .. }) {
+                        if matches!(ev, InputEvent::MouseDown { .. } | InputEvent::KeyDown { .. } | InputEvent::Scroll { .. } | InputEvent::Gesture { .. }) {
                             crate::computer::human_input();
                         }
                         if matches!(ev, InputEvent::MouseMove { .. } | InputEvent::MouseMoveBy { .. }) {
@@ -3398,7 +3511,7 @@ async fn uni_stream(ctx: SessionCtx, mut stream: RecvStream) -> Result<()> {
                         let moves_focus = matches!(ev, InputEvent::MouseDown { .. } | InputEvent::MouseUp { .. } | InputEvent::KeyDown { .. } | InputEvent::KeyUp { .. });
                         ctx.shared.injector.lock().unwrap().handle(ev);
                         if moves_focus {
-                            ctx.text_focus.poke(&ctx.ctl_tx);
+                            ctx.text_focus.poke(&ctx.ctl_tx, &ctx.shared);
                         }
                     }
                     None => continue,

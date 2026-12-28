@@ -106,8 +106,8 @@ pub async fn confirm(reason: String) -> Result<bool> {
     }
 }
 
-/// Android's own prompt: fingerprint, face, or the screen lock.
-#[cfg(target_os = "android")]
+/// The phone's own prompt: fingerprint, face, or the screen lock.
+#[cfg(any(target_os = "android", target_os = "ios"))]
 pub async fn confirm(reason: String) -> Result<bool> {
     if !crate::device::confirm(reason).await {
         return Err(Declined.into());
@@ -115,7 +115,7 @@ pub async fn confirm(reason: String) -> Result<bool> {
     Ok(true)
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "android", windows)))]
+#[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", windows)))]
 pub async fn confirm(_: String) -> Result<bool> {
     Ok(false)
 }

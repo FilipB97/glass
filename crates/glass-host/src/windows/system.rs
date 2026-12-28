@@ -61,15 +61,20 @@ pub fn ram_gb() -> u32 {
     if unsafe { GlobalMemoryStatusEx(&mut m) }.is_ok() { ((m.ullTotalPhys + (1 << 29)) >> 30) as u32 } else { 0 }
 }
 
-/// (total GB, free GB) of the drive Windows is on.
-pub fn system_disk_gb() -> (u32, u32) {
+/// (free, total) bytes of the drive Windows is on.
+pub fn system_disk() -> Option<(u64, u64)> {
     let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
     let (mut free, mut total) = (0u64, 0u64);
     // SAFETY: both out pointers are valid for the call.
     if unsafe { GetDiskFreeSpaceExW(&HSTRING::from(format!("{drive}\\")), Some(&mut free), Some(&mut total), None) }.is_err() {
-        return (0, 0);
+        return None;
     }
-    ((total >> 30) as u32, (free >> 30) as u32)
+    Some((free, total))
+}
+
+/// (total GB, free GB) of the drive Windows is on.
+pub fn system_disk_gb() -> (u32, u32) {
+    system_disk().map_or((0, 0), |(free, total)| ((total >> 30) as u32, (free >> 30) as u32))
 }
 
 pub fn uptime_h() -> u32 {
@@ -83,6 +88,18 @@ pub fn battery() -> Option<u8> {
     // SAFETY: s is a valid out pointer.
     unsafe { GetSystemPowerStatus(&mut s) }.ok()?;
     crate::fleet::windows_battery(s.BatteryFlag, s.BatteryLifePercent)
+}
+
+/// On mains power, when Windows knows.
+pub fn plugged() -> Option<bool> {
+    let mut s = SYSTEM_POWER_STATUS::default();
+    // SAFETY: s is a valid out pointer.
+    unsafe { GetSystemPowerStatus(&mut s) }.ok()?;
+    match s.ACLineStatus {
+        0 => Some(false),
+        1 => Some(true),
+        _ => None,
+    }
 }
 
 /// BitLocker on the system drive. The volume's shell property needs no administrator

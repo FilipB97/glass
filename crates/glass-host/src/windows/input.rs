@@ -27,7 +27,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     MOUSEINPUT, SendInput, VIRTUAL_KEY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetSystemMetrics, PEN_FLAG_NONE, PEN_MASK_PRESSURE, PEN_MASK_ROTATION, PEN_MASK_TILT_X, PEN_MASK_TILT_Y, PT_PEN,
+    GetSystemMetrics, PEN_FLAG_ERASER, PEN_FLAG_INVERTED, PEN_FLAG_NONE, PEN_MASK_PRESSURE, PEN_MASK_ROTATION, PEN_MASK_TILT_X, PEN_MASK_TILT_Y, PT_PEN,
     SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
 };
 
@@ -119,6 +119,7 @@ unsafe impl Send for Device {}
 /// From `InputEvent::Pen`.
 #[derive(Clone, Copy)]
 struct Pen {
+    eraser: bool,
     pressure: f32,
     tilt: (i8, i8),
     twist: f32,
@@ -220,7 +221,12 @@ impl Injector {
                         ButtonChangeType: POINTER_BUTTON_CHANGE_TYPE(f.button_change),
                         ..Default::default()
                     },
-                    penFlags: PEN_FLAG_NONE,
+                    penFlags: match (pen.eraser, phase) {
+                        (false, _) => PEN_FLAG_NONE,
+                        // The other end: near, then rubbing.
+                        (true, PenPhase::Down | PenPhase::Drag) => PEN_FLAG_ERASER,
+                        (true, _) => PEN_FLAG_INVERTED,
+                    },
                     penMask: PEN_MASK_PRESSURE | PEN_MASK_ROTATION | PEN_MASK_TILT_X | PEN_MASK_TILT_Y,
                     pressure: f.pressure,
                     rotation: f.rotation,
@@ -265,7 +271,7 @@ impl Injector {
                         super::secure::move_abs(gx, gy);
                     }
                 }
-                Ev::Gamepad { .. } | Ev::Text { .. } => {}
+                Ev::Gamepad { .. } | Ev::Text { .. } | Ev::Gesture { .. } => {}
                 other => {
                     super::secure::send_input(&other);
                 }
@@ -283,12 +289,12 @@ impl Injector {
             // Relative: what games and 3D apps reading raw input want.
             Ev::MouseMoveBy { dx, dy } => send(&[mouse(dx.round() as i32, dy.round() as i32, 0, MOUSEEVENTF_MOVE)]),
             // Routed to crate::gamepad by the server, never here; text goes to type_text.
-            Ev::Gamepad { .. } | Ev::Text { .. } => {}
-            Ev::Pen { near, pressure, tilt_x, tilt_y, twist } => {
+            Ev::Gamepad { .. } | Ev::Text { .. } | Ev::Gesture { .. } => {}
+            Ev::Pen { near, eraser, pressure, tilt_x, tilt_y, twist } => {
                 let was_near = self.pen.is_some();
                 if near {
                     self.ensure_pen_device();
-                    self.pen = Some(Pen { pressure, tilt: (tilt_x, tilt_y), twist });
+                    self.pen = Some(Pen { eraser, pressure, tilt: (tilt_x, tilt_y), twist });
                     if !was_near && self.pen_ready() {
                         // A button held as a mouse ends before the pen takes over.
                         if self.buttons[0] {

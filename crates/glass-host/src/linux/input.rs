@@ -163,7 +163,7 @@ impl Injector {
                 self.move_to(x, y);
             }
             // Routed to crate::gamepad by the server, never here; text goes to type_text.
-            Ev::Gamepad { .. } | Ev::Text { .. } => {}
+            Ev::Gamepad { .. } | Ev::Text { .. } | Ev::Gesture { .. } => {}
             // Pressure needs a tablet device; the pen still works as a mouse.
             Ev::Pen { .. } => {}
             Ev::MouseDown { button } | Ev::MouseUp { button } => {

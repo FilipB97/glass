@@ -29,6 +29,8 @@ const HEIGHT: usize = 360;
 const DISPLAYS: usize = 2;
 /// Fake windows for single-app streaming: (id, app, title), each WINDOW_WIDTH×WINDOW_HEIGHT.
 const WINDOWS: [(u32, &str, &str); 2] = [(100, "Notes", "Notes — todo.txt"), (101, "Terminal", "Terminal")];
+/// Whose icons they have, on a Mac.
+const WINDOW_BUNDLES: [&str; 2] = ["com.apple.Notes", "com.apple.Terminal"];
 const WINDOW_WIDTH: usize = 480;
 const WINDOW_HEIGHT: usize = 320;
 
@@ -81,6 +83,12 @@ pub fn record_privacy(on: bool) {
     record("privacy", serde_json::json!(on));
 }
 
+pub fn record_annotation(stroke: &serde_json::Value) {
+    if enabled() {
+        record("annotate", stroke.clone());
+    }
+}
+
 pub fn record_restart(what: &str) {
     record("restart", serde_json::json!(what));
 }
@@ -89,8 +97,33 @@ pub fn record_mic(bytes: usize) {
     record("mic", serde_json::json!(bytes));
 }
 
+/// No microphone driver yet (`POST /test/mic-missing?on=`), until someone installs it.
+static MIC_MISSING: AtomicBool = AtomicBool::new(false);
+
+pub fn mic_missing() -> bool {
+    MIC_MISSING.load(Ordering::Relaxed)
+}
+
+pub fn install_mic() {
+    record("micInstall", serde_json::json!(true));
+    MIC_MISSING.store(false, Ordering::Relaxed);
+}
+
 pub fn record_wake(mac: &str) {
     record("wake", serde_json::json!(mac));
+}
+
+/// Who single sign-on says it is (`POST /test/sso?email=`), and the one name and password in
+/// the directory (`POST /test/directory?user=&password=`). None: not set up.
+static SSO: Mutex<Option<String>> = Mutex::new(None);
+static DIRECTORY: Mutex<Option<(String, String)>> = Mutex::new(None);
+
+pub fn sso_account() -> Option<String> {
+    SSO.lock().unwrap().clone().filter(|_| enabled())
+}
+
+pub fn directory() -> Option<(String, String)> {
+    DIRECTORY.lock().unwrap().clone().filter(|_| enabled())
 }
 
 /// Current adaptive bitrate, readable at /test/bitrate.
@@ -351,11 +384,12 @@ impl VideoSource for TestVideo {
     fn windows(&self) -> Result<Vec<crate::media::WindowInfo>> {
         Ok(WINDOWS
             .iter()
+            .zip(WINDOW_BUNDLES)
             .zip(&self.sources[DISPLAYS..])
-            .map(|(&(id, app, title), d)| crate::media::WindowInfo {
+            .map(|((&(id, app, title), bundle), d)| crate::media::WindowInfo {
                 id,
                 app: app.into(),
-                bundle: None,
+                bundle: Some(bundle.into()),
                 title: title.into(),
                 width: d.width,
                 height: d.height,
@@ -702,6 +736,9 @@ static INPUT: Mutex<Recorded> = Mutex::new(Recorded {
 pub struct FakeInput;
 
 impl InputSink for FakeInput {
+    fn on_stream(&self, rect: [f64; 4]) -> Option<[f64; 4]> {
+        Some(rect)
+    }
     fn handle(&mut self, ev: InputEvent) {
         let json = match ev {
             InputEvent::MouseMove { x, y, stream } => {
@@ -716,12 +753,13 @@ impl InputSink for FakeInput {
             }
             InputEvent::KeyUp { keycode } => serde_json::json!({"t": "keyup", "keycode": keycode}),
             InputEvent::MouseMoveBy { dx, dy } => serde_json::json!({"t": "moveBy", "dx": dx, "dy": dy}),
-            InputEvent::Pen { near, pressure, tilt_x, tilt_y, twist } => {
-                serde_json::json!({"t": "pen", "near": near, "pressure": pressure, "tiltX": tilt_x, "tiltY": tilt_y, "twist": twist})
+            InputEvent::Pen { near, eraser, pressure, tilt_x, tilt_y, twist } => {
+                serde_json::json!({"t": "pen", "near": near, "eraser": eraser, "pressure": pressure, "tiltX": tilt_x, "tiltY": tilt_y, "twist": twist})
             }
             InputEvent::Gamepad { pad, kind, index, value } => {
                 serde_json::json!({"t": "gamepad", "pad": pad, "kind": kind, "index": index, "value": value})
             }
+            InputEvent::Gesture { kind, phase, value } => serde_json::json!({"t": "gesture", "kind": kind, "phase": phase, "value": value}),
             // Put together by the server and typed with type_text.
             InputEvent::Text { .. } => return,
         };
@@ -851,6 +889,65 @@ pub fn picked_files() -> Vec<PathBuf> {
     vec![path]
 }
 
+/// The test computer's home folder: a made-up one, never this computer's own.
+pub fn home() -> PathBuf {
+    static SEEDED: std::sync::Once = std::sync::Once::new();
+    let dir = std::env::temp_dir().join(format!("glass-test-home-{}", std::process::id()));
+    SEEDED.call_once(|| seed(&dir));
+    dir
+}
+
+fn seed(home: &std::path::Path) {
+    let _ = std::fs::remove_dir_all(home);
+    for dir in ["Desktop", "Documents/Taxes", "Downloads", "Movies", "Music", "Pictures/Lisbon", "Projects/garden"] {
+        let _ = std::fs::create_dir_all(home.join(dir));
+    }
+    let picture = |hue: u8, w: u32, h: u32| {
+        let rgba: Vec<u8> = (0..h).flat_map(|y| (0..w).flat_map(move |x| [hue.saturating_add((x * 90 / w) as u8), (y * 200 / h) as u8 + 40, 255 - hue / 2, 255])).collect();
+        let mut out = Vec::new();
+        let mut enc = png::Encoder::new(&mut out, w, h);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let _ = enc.write_header().and_then(|mut w| w.write_image_data(&rgba));
+        out
+    };
+    let bytes: Vec<u8> = (0..4u32 << 20).map(|i| (i % 251) as u8).collect();
+    let files: [(&str, Vec<u8>); 12] = [
+        ("Documents/Budget.csv", b"month,amount\nJanuary,120\nFebruary,95\n".to_vec()),
+        ("Documents/Letter.txt", b"Dear Ana,\n\nThe garden is coming along.\n".to_vec()),
+        ("Documents/Notes.md", b"# Notes\n\n- Call the plumber\n- Book the train\n".to_vec()),
+        ("Documents/Taxes/2025.txt", b"Nothing owed.\n".to_vec()),
+        ("Downloads/Backup.zip", bytes),
+        ("Pictures/Beach.png", picture(20, 480, 320)),
+        ("Pictures/Garden.png", picture(90, 320, 480)),
+        ("Pictures/Lisbon/Tram.png", picture(160, 480, 320)),
+        ("Pictures/Sunset.png", picture(200, 480, 320)),
+        ("Projects/garden/plan.txt", b"Tomatoes by the wall.\n".to_vec()),
+        (".settings", b"hidden\n".to_vec()),
+        ("Readme.txt", b"hello from the computer\n".to_vec()),
+    ];
+    for (name, body) in files {
+        let _ = std::fs::write(home.join(name), body);
+    }
+}
+
+/// Every file and folder in the test home, for tests to look at.
+fn at_home() -> Vec<serde_json::Value> {
+    fn walk(root: &std::path::Path, dir: &std::path::Path, out: &mut Vec<serde_json::Value>) {
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let Ok(meta) = e.metadata() else { continue };
+            let path = e.path().strip_prefix(root).unwrap_or(&e.path()).to_string_lossy().into_owned();
+            out.push(serde_json::json!({ "path": path, "dir": meta.is_dir(), "size": if meta.is_dir() { 0 } else { meta.len() } }));
+            if meta.is_dir() {
+                walk(root, &e.path(), out);
+            }
+        }
+    }
+    let (root, mut out) = (crate::browse::root(), Vec::new());
+    walk(&root, &root, &mut out);
+    out
+}
+
 // ---- Test-only HTTP routes ----
 
 #[derive(serde::Deserialize)]
@@ -874,6 +971,66 @@ struct SlowQuery {
 #[derive(serde::Deserialize)]
 struct PasswordQuery {
     is: String,
+}
+
+#[derive(serde::Deserialize)]
+struct AgentAskQuery {
+    kind: String,
+    text: String,
+    /// `12,34`
+    choices: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct SsoQuery {
+    email: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct DirectoryQuery {
+    user: Option<String>,
+    #[serde(default)]
+    password: String,
+}
+
+#[derive(serde::Deserialize)]
+struct LatestQuery {
+    version: Option<String>,
+}
+
+/// 0..1 of the screen; none: no text field has the keyboard.
+#[derive(serde::Deserialize)]
+struct CaretQuery {
+    x: Option<f64>,
+    y: Option<f64>,
+    /// It's in a password field.
+    #[serde(default)]
+    secret: bool,
+}
+
+static CARET_SECRET: AtomicBool = AtomicBool::new(false);
+
+pub fn caret_secret() -> bool {
+    CARET_SECRET.load(Ordering::Relaxed)
+}
+
+static CARET: Mutex<Option<Option<[f64; 4]>>> = Mutex::new(None);
+
+/// What `POST /test/caret` said last, if anything did.
+pub fn caret() -> Option<Option<[f64; 4]>> {
+    *CARET.lock().unwrap()
+}
+
+#[derive(serde::Deserialize)]
+struct HardwareQuery {
+    plug: Option<String>,
+    unplug: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct DiskQuery {
+    free: u64,
+    total: u64,
 }
 
 #[derive(serde::Deserialize)]
@@ -973,18 +1130,70 @@ pub fn routes(events: broadcast::Sender<ServerMsg>, downloads: PathBuf) -> axum:
                 },
             ),
         )
+        .route("/test/disk", post(|Query(q): Query<DiskQuery>| async move { crate::push::check_disk(q.free, q.total) }))
+        .route("/test/activity", post(|body: String| async move { crate::push::activity(&body, "From a test", "test-activity") }))
+        // Someone asks to connect, as far as the owner's devices can tell.
+        .route("/test/ask", post(|body: String| async move { tokio::spawn(crate::approval::ask(body)); }))
+        // glassdesk.dev's part in the app's notifications: an address to send them to.
+        .route("/api/push/address", post(|Json(q): Json<serde_json::Value>| async move { Json(serde_json::json!({ "to": format!("test-{}", q["token"].as_str().unwrap_or_default()) })) }))
         .route(
             "/test/pause",
             post(|Query(q): Query<PauseQuery>| async move { PAUSED.store(q.on, Ordering::Relaxed) }),
         )
         .route("/test/locked", post(|Query(q): Query<PauseQuery>| async move { crate::unlock::fake::lock(q.on) }))
+        // An agent asks (its answer: `/test/records?kind=agent`), and the person here says something.
+        .route(
+            "/test/agent-ask",
+            post(|Query(q): Query<AgentAskQuery>| async move {
+                let kind = match q.kind.as_str() {
+                    "help" => "help",
+                    "consent" => "consent",
+                    _ => "confirm",
+                };
+                let choices = q.choices.map(|c| c.split(',').map(str::to_owned).collect());
+                tokio::spawn(async move {
+                    let answer = crate::computer::ask_owner(kind, &q.text, choices, Duration::from_secs(120)).await;
+                    record("agent", serde_json::json!({ "answer": answer }));
+                });
+            }),
+        )
+        .route("/test/chat", post(|text: String| async move { crate::server::host_chat(&text).is_ok().to_string() }))
+        .route("/test/caret", post(|Query(q): Query<CaretQuery>| async move {
+            CARET_SECRET.store(q.secret, Ordering::Relaxed);
+            *CARET.lock().unwrap() = Some(q.x.zip(q.y).map(|(x, y)| [x, y, 0.0, 0.02]))
+        }))
+        // Someone else draws: a stroke, or nothing to clear theirs.
+        .route("/test/annotate", {
+            let draw = events.clone();
+            post(move |stroke: Option<Json<serde_json::Value>>| async move {
+                let _ = draw.send(match stroke {
+                    Some(Json(stroke)) => ServerMsg::Annotate { sender: 9999, stroke },
+                    None => ServerMsg::AnnotateClear { sender: 9999 },
+                });
+            })
+        })
         .route("/test/password", post(|Query(q): Query<PasswordQuery>| async move { crate::unlock::fake::set_password(q.is) }))
+        .route("/test/mic-missing", post(|Query(q): Query<PauseQuery>| async move { MIC_MISSING.store(q.on, Ordering::Relaxed) }))
+        .route("/test/hardware", post(|Query(q): Query<HardwareQuery>| async move {
+            for (name, on) in [(q.plug, true), (q.unplug, false)] {
+                if let Some(name) = name {
+                    crate::hardware::fake::plug(&name, on);
+                }
+            }
+        }))
+        .route("/test/sso", post(|Query(q): Query<SsoQuery>| async move { *SSO.lock().unwrap() = q.email }))
+        .route("/test/directory", post(|Query(q): Query<DirectoryQuery>| async move { *DIRECTORY.lock().unwrap() = q.user.map(|u| (u, q.password)) }))
+        // The newest release there is, and everyone cut off, as when Glass restarts.
+        .route("/test/latest", post(|Query(q): Query<LatestQuery>| async move { crate::update::pretend(q.version) }))
+        .route("/test/disconnect", post(|| async { crate::viewers::disconnect_all() }))
         .route("/test/input-stuck", post(|| async { INPUT_STUCK.store(true, Ordering::Relaxed) }))
         .route("/test/corrupt", post(|| async { CORRUPT_NEXT.store(true, Ordering::Relaxed) }))
         .route(
             "/test/slow-files",
             post(|Query(q): Query<SlowQuery>| async move { FILE_DELAY_MS.store(q.ms, Ordering::Relaxed) }),
         )
+        .route("/test/home", get(|| async { Json(at_home()) }).delete(|| async { seed(&home()) }))
+        .route("/test/kick", post(|| async { crate::viewers::disconnect_all() }))
         .route(
             "/test/deaf",
             post(|Query(q): Query<PauseQuery>| async move { DEAF.store(q.on, Ordering::Relaxed) }),

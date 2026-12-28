@@ -98,7 +98,18 @@ pub struct RtcTx {
     open: tokio::sync::watch::Receiver<bool>,
 }
 
+/// A stream ended before its end: its channel goes, which the other side notices.
+fn close(channel: Arc<dyn DataChannel>) {
+    if let Ok(rt) = tokio::runtime::Handle::try_current() {
+        rt.spawn(async move { channel.close().await });
+    }
+}
+
 impl RtcTx {
+    pub fn give_up(self) {
+        close(self.channel);
+    }
+
     pub async fn write_all(&mut self, mut bytes: &[u8]) -> Result<()> {
         let _ = self.open.wait_for(|o| *o).await;
         while !bytes.is_empty() {
@@ -119,12 +130,17 @@ impl RtcTx {
 
 /// A stream's receiving side.
 pub struct RtcRx {
+    channel: Arc<dyn DataChannel>,
     rx: mpsc::UnboundedReceiver<Option<Bytes>>,
     buf: VecDeque<u8>,
     ended: bool,
 }
 
 impl RtcRx {
+    pub fn give_up(self) {
+        close(self.channel);
+    }
+
     /// Some bytes, or `None` at the end of the stream.
     pub async fn read(&mut self, out: &mut [u8]) -> Result<Option<usize>> {
         while self.buf.is_empty() {
@@ -251,7 +267,7 @@ impl RtcConn {
     async fn open(&self, label: &str) -> Result<(RtcTx, RtcRx)> {
         let channel = self.pc.create_data_channel(label, Some(RTCDataChannelInit { ordered: true, ..Default::default() })).await?;
         let (rx, open) = pump(channel.clone());
-        Ok((RtcTx { channel, open }, RtcRx { rx, buf: VecDeque::new(), ended: false }))
+        Ok((RtcTx { channel: channel.clone(), open }, RtcRx { channel, rx, buf: VecDeque::new(), ended: false }))
     }
 
     pub async fn open_bi(&self) -> Result<(RtcTx, RtcRx)> {
@@ -264,8 +280,8 @@ impl RtcConn {
 
     pub async fn accept_uni(&self) -> Result<RtcRx> {
         let channel = self.incoming.lock().await.recv().await.context("connection closed")?;
-        let (rx, _) = pump(channel);
-        Ok(RtcRx { rx, buf: VecDeque::new(), ended: false })
+        let (rx, _) = pump(channel.clone());
+        Ok(RtcRx { channel, rx, buf: VecDeque::new(), ended: false })
     }
 
     pub async fn close(&self) {

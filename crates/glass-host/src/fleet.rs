@@ -117,7 +117,7 @@ fn parse_firewall(s: &str) -> Option<bool> {
 
 /// "…InternalBattery-0 (id=…)	83%; discharging; 5:02 remaining…" → 83.
 #[cfg_attr(windows, allow(dead_code))]
-fn parse_battery(s: &str) -> Option<u8> {
+pub(crate) fn parse_battery(s: &str) -> Option<u8> {
     let i = s.find('%')?;
     let digits: String = s[..i].chars().rev().take_while(char::is_ascii_digit).collect::<Vec<_>>().into_iter().rev().collect();
     digits.parse::<u8>().ok().filter(|p| *p <= 100)
@@ -150,7 +150,7 @@ fn profile_field(s: &str, name: &str) -> String {
 
 /// PRETTY_NAME from /etc/os-release.
 #[cfg_attr(windows, allow(dead_code))]
-fn parse_os_release(s: &str) -> String {
+pub(crate) fn parse_os_release(s: &str) -> String {
     s.lines()
         .find_map(|l| l.strip_prefix("PRETTY_NAME="))
         .map(|v| v.trim_matches('"').to_string())
@@ -189,6 +189,21 @@ pub(crate) fn parse_bitlocker(s: &str) -> Option<bool> {
 
 fn now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or_default()
+}
+
+/// What this computer is ("Mac mini", "ThinkPad X1 Carbon Gen 9"); empty if it doesn't say.
+/// Blocking the first time.
+pub fn model() -> &'static str {
+    static MODEL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    MODEL.get_or_init(|| {
+        #[cfg(target_os = "macos")]
+        let model = profile_field(&run("system_profiler", &["SPHardwareDataType"]).unwrap_or_default(), "Model Name");
+        #[cfg(windows)]
+        let model = crate::platform::system::model();
+        #[cfg(not(any(target_os = "macos", windows)))]
+        let model = std::fs::read_to_string("/sys/devices/virtual/dmi/id/product_name").map(|s| s.trim().to_string()).unwrap_or_default();
+        model
+    })
 }
 
 /// Reads this computer's state. Blocking (it runs a few system tools).

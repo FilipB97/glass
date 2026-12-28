@@ -60,6 +60,10 @@ pub(super) fn find(name: &str, path_env: &str, candidates: Vec<PathBuf>) -> Opti
     if let Some(p) = std::env::var_os(path_env) {
         return Some(PathBuf::from(p)).filter(|p| p.is_file());
     }
+    // Tests never talk to the person's own agent.
+    if crate::testmode::enabled() {
+        return None;
+    }
     login_env().programs.get(name).cloned().or_else(|| candidates.into_iter().find(|p| p.is_file()))
 }
 

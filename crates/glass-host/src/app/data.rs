@@ -161,7 +161,7 @@ pub fn gather() -> Snapshot {
             .into_iter()
             .map(|s| NotifyDevice {
                 what: {
-                    let what = [(s.kinds.chat, "messages"), (s.owner && s.kinds.asks, "questions"), (s.owner && s.kinds.activity, "activity")]
+                    let what = [(s.kinds.chat, "messages"), (s.owner && s.kinds.asks, "questions"), (s.owner && s.kinds.activity, "activity"), (s.owner && s.kinds.computer, "disk space")]
                         .into_iter()
                         .filter_map(|(on, k)| on.then_some(k))
                         .collect::<Vec<_>>()

@@ -15,7 +15,9 @@ use tokio::sync::mpsc;
 
 use crate::tunnel::ServerTunnel;
 
-use super::{Session, Status, Viewer};
+#[cfg(not(target_os = "ios"))]
+use super::Status;
+use super::{Session, Viewer};
 
 /// What the other side said about one tunnel.
 pub(super) type Inbox = mpsc::UnboundedSender<ServerTunnel>;
@@ -42,19 +44,74 @@ impl Viewer {
     }
 }
 
+static NEXT: AtomicU64 = AtomicU64::new(1);
+
+/// A port here that leads to one there, for as long as this lives. It keeps the session
+/// open: let go of it first.
+pub struct Forward {
+    pub addr: SocketAddr,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Forward {
+    /// Stops listening; once this returns the port is free again.
+    #[cfg(target_os = "ios")]
+    pub async fn close(mut self) {
+        self.task.abort();
+        let _ = (&mut self.task).await;
+    }
+}
+
+impl Drop for Forward {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
 impl Session {
+    /// Whether something answers on `port` of the other computer: a tunnel to it, opened and
+    /// closed again.
+    #[cfg(target_os = "ios")]
+    pub async fn answers(&self, port: u16) -> Result<()> {
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let (in_tx, mut in_rx) = mpsc::unbounded_channel();
+        self.viewer.tunnels.lock().unwrap().insert(id, in_tx);
+        self.control(json!({ "t": "tunnel", "op": "open", "id": id, "port": port }));
+        let said = tokio::time::timeout(Duration::from_secs(12), in_rx.recv()).await;
+        self.viewer.tunnels.lock().unwrap().remove(&id);
+        self.control(json!({ "t": "tunnel", "op": "close", "id": id }));
+        match said {
+            Ok(Some(ServerTunnel::Opened { .. })) => Ok(()),
+            Ok(Some(ServerTunnel::Closed { error: Some(e), .. })) => Err(anyhow::Error::msg(e)),
+            _ => Err(anyhow::anyhow!("The other computer didn't open the tunnel.")),
+        }
+    }
+
+    /// Lets go of what's still going through tunnels: the session is over.
+    #[cfg(target_os = "ios")]
+    pub fn end_tunnels(&self) {
+        self.viewer.tunnels_lost();
+    }
+
     /// Listens on `local` (0: any free port) on this computer, and carries each connection
     /// made to it to `port` on the other computer (or on `host`, an address it can reach).
-    pub async fn forward(&self, local: u16, host: Option<String>, port: u16) -> Result<SocketAddr> {
+    pub async fn forward(&self, local: u16, host: Option<String>, port: u16) -> Result<Forward> {
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", local)).await.with_context(|| format!("port {local} here"))?;
         let addr = listener.local_addr()?;
         let (tx, viewer) = (self.tx.clone(), self.viewer.clone());
-        tokio::spawn(async move {
-            static NEXT: AtomicU64 = AtomicU64::new(1);
-            while let Ok((sock, _)) = listener.accept().await {
-                if tx.is_closed() {
-                    return;
-                }
+        let task = tokio::spawn(async move {
+            // They hold on to the session, so they go when this does.
+            let mut pipes = tokio::task::JoinSet::new();
+            loop {
+                let sock = tokio::select! {
+                    // The session is over: so is the port.
+                    _ = tx.closed() => return,
+                    Some(_) = pipes.join_next() => continue,
+                    s = listener.accept() => match s {
+                        Ok((sock, _)) => sock,
+                        Err(_) => return,
+                    },
+                };
                 let id = NEXT.fetch_add(1, Ordering::Relaxed);
                 let (in_tx, in_rx) = mpsc::unbounded_channel();
                 viewer.tunnels.lock().unwrap().insert(id, in_tx);
@@ -65,14 +122,32 @@ impl Session {
                     }
                 };
                 control(json!({ "t": "tunnel", "op": "open", "id": id, "port": port, "host": host }));
-                tokio::spawn(pipe(id, sock, in_rx, control, viewer.clone()));
+                pipes.spawn(pipe(id, sock, in_rx, control, viewer.clone()));
             }
         });
-        Ok(addr)
+        Ok(Forward { addr, task })
+    }
+}
+
+/// A tunnel that's open; it closes at both ends however this one goes.
+struct Open<F: Fn(serde_json::Value)> {
+    id: u64,
+    control: F,
+    viewer: Arc<Viewer>,
+}
+
+impl<F: Fn(serde_json::Value)> Drop for Open<F> {
+    fn drop(&mut self) {
+        // Not there any more: the other side closed it.
+        if self.viewer.tunnels.lock().unwrap().remove(&self.id).is_some() {
+            (self.control)(json!({ "t": "tunnel", "op": "close", "id": self.id }));
+        }
     }
 }
 
 async fn pipe(id: u64, sock: tokio::net::TcpStream, mut rx: mpsc::UnboundedReceiver<ServerTunnel>, control: impl Fn(serde_json::Value), viewer: Arc<Viewer>) {
+    let open = Open { id, control, viewer };
+    let control = &open.control;
     let opened = tokio::time::timeout(Duration::from_secs(15), rx.recv()).await;
     match opened {
         Ok(Some(ServerTunnel::Opened { .. })) => {}
@@ -82,7 +157,6 @@ async fn pipe(id: u64, sock: tokio::net::TcpStream, mut rx: mpsc::UnboundedRecei
         }
         _ => {
             eprintln!("The other computer didn't open the tunnel.");
-            viewer.tunnels.lock().unwrap().remove(&id);
             return;
         }
     }
@@ -105,10 +179,10 @@ async fn pipe(id: u64, sock: tokio::net::TcpStream, mut rx: mpsc::UnboundedRecei
         let _ = w.shutdown().await;
     };
     tokio::join!(up, down);
-    viewer.tunnels.lock().unwrap().remove(&id);
 }
 
 /// `glass tunnel`: forwards a local port to the other computer until stopped (Ctrl+C).
+#[cfg(not(target_os = "ios"))]
 pub async fn run(target: &str, token: Option<String>, port: u16, local: u16, host: Option<String>, rdp: bool) -> Result<()> {
     let session = Session::start(&tokio::runtime::Handle::current(), {
         let mut t = super::Target::from_url(target).with_context(|| format!("{target} isn't an address or Glass link"))?;
@@ -131,7 +205,8 @@ pub async fn run(target: &str, token: Option<String>, port: u16, local: u16, hos
         "{} doesn't offer tunnels: it needs a newer Glass, you need to be its owner, and its organization has to allow the terminal",
         session.target.name
     );
-    let addr = session.forward(local, host.clone(), port).await?;
+    let forward = session.forward(local, host.clone(), port).await?;
+    let addr = forward.addr;
     let there = format!("{}:{port}", host.as_deref().unwrap_or(&session.target.name));
     println!("{addr} → {there}. Ctrl+C to stop.");
     if rdp {
@@ -142,6 +217,7 @@ pub async fn run(target: &str, token: Option<String>, port: u16, local: u16, hos
 }
 
 /// Opens this computer's Remote Desktop client at the tunnel.
+#[cfg(not(target_os = "ios"))]
 fn open_rdp(addr: SocketAddr) -> Result<()> {
     #[cfg(windows)]
     std::process::Command::new("mstsc").arg(format!("/v:{addr}")).spawn()?;

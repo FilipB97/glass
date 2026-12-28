@@ -76,6 +76,7 @@ Windows shipped in 0.13.0 (beta); a ✅ there means it ran in a Windows 11 Arm V
 | Privacy screen | ✅ | ❌ | ✅ capture-excluded overlay | |
 | Quick support (`glass support`, one-liner) | ✅ | ✅ | ✅ `irm glassdesk.dev/help \| iex` | Windows asks about the firewall once per session (Cancel is fine) |
 | Terminal in the viewer | ✅ | ✅ | ✅ ConPTY | |
+| Hardware panel (owner) | ✅ | 🧪 no drive health; refresh rates on X11 only | 🧪 no Wi-Fi details or temperatures | Read only, no administrator, nothing read while it’s closed |
 | Agent screenshots, clicks, keys | ✅ | ✅ | ✅ | |
 | Agent `snapshot` (window as text) | ✅ Accessibility | ❌ | ✅ UI Automation | |
 | Agents wait while you use it | ✅ | ❌ | 🧪 | |
