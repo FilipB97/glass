@@ -264,6 +264,7 @@ impl Session {
     /// revokes the code, the link and the passes it let in, and nothing else, so the
     /// owner's own devices stay connected.
     pub fn start_via_service() -> Result<Self> {
+        crate::settings::allow_outside()?;
         let policy = crate::policy::load();
         policy.require("support")?;
         policy.require("remote")?;

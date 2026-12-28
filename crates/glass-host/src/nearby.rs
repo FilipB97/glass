@@ -93,7 +93,8 @@ fn dns_name() -> Option<String> {
 
 /// Whether this computer announces itself and lets nearby devices ask.
 pub fn enabled() -> bool {
-    !crate::settings::load().nearby_off
+    let s = crate::settings::load();
+    !s.nearby_off && !s.tailnet_only
 }
 
 /// Announces this host for as long as it runs, following the `nearby` setting.

@@ -22,10 +22,10 @@ pub enum Listen {
 }
 
 impl Listen {
-    /// CLI `--bind` wins when it is present; otherwise the saved `glass config bind` list.
-    /// An empty list is [`Listen::Default`].
-    pub async fn resolve(cli: &[String], saved: &[String]) -> Result<Self> {
-        let tokens = parse_bind(if cli.is_empty() { saved } else { cli })?;
+    /// `tailnet-only` leaves only the Tailscale addresses. Otherwise CLI `--bind` wins when it
+    /// is present, then the saved `glass config bind` list. An empty list is [`Listen::Default`].
+    pub async fn resolve(cli: &[String], settings: &crate::settings::Settings) -> Result<Self> {
+        let tokens = wanted(cli, settings)?;
         if tokens.is_empty() {
             return Ok(Self::Default);
         }
@@ -89,6 +89,14 @@ pub fn describe(listen: &Listen) -> String {
         Listen::Default => "0.0.0.0".into(),
         Listen::Explicit(ips) => ips.iter().copied().map(host).collect::<Vec<_>>().join(", "),
     }
+}
+
+/// The addresses asked for, before Tailscale's are looked up.
+fn wanted(cli: &[String], settings: &crate::settings::Settings) -> Result<Vec<String>> {
+    if settings.tailnet_only {
+        return Ok(vec!["tailscale".into()]);
+    }
+    parse_bind(if cli.is_empty() { &settings.bind } else { cli })
 }
 
 /// Repeatable CLI values, or one config string. Commas and spaces separate addresses.
@@ -277,6 +285,17 @@ mod tests {
         );
         let again = resolve_ips(&tokens, &[v4("100.64.0.2"), v4("100.64.0.2")]).unwrap();
         assert_eq!(again, vec![v4("100.64.0.2"), v4("127.0.0.1")]);
+    }
+
+    #[test]
+    fn tailnet_only_listens_on_nothing_else() {
+        let all = vec!["0.0.0.0".to_string()];
+        let mut s = crate::settings::Settings { bind: all.clone(), ..Default::default() };
+        assert_eq!(wanted(&[], &s).unwrap(), all);
+        assert_eq!(wanted(&["127.0.0.1".into()], &s).unwrap(), vec!["127.0.0.1"]);
+        s.tailnet_only = true;
+        assert_eq!(wanted(&[], &s).unwrap(), vec!["tailscale"]);
+        assert_eq!(wanted(&all, &s).unwrap(), vec!["tailscale"], "not even when asked on the command line");
     }
 
     #[test]

@@ -266,13 +266,17 @@ pub(crate) fn write_private(path: &std::path::Path, bytes: &[u8]) -> Result<()> 
 // ---- On/off ----
 
 /// Remote access is opt-in: `glass link` turns it on, `glass remote off` off.
-/// A policy can decide instead.
+/// A policy can decide instead, and `tailnet-only` keeps it off.
 pub fn enabled() -> bool {
-    crate::policy::load().flag("remote").unwrap_or_else(|| dir().join("enabled").exists())
+    !crate::settings::load().tailnet_only
+        && crate::policy::load().flag("remote").unwrap_or_else(|| dir().join("enabled").exists())
 }
 
 pub fn set_enabled(on: bool) -> Result<()> {
     crate::policy::load().check("remote", if on { "on" } else { "off" })?;
+    if on {
+        crate::settings::allow_outside()?;
+    }
     let flag = dir().join("enabled");
     if on {
         std::fs::create_dir_all(dir())?;

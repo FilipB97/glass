@@ -165,6 +165,9 @@ pub fn serve_public() {
 /// Funnel (or stops). Returns the URL agents use. Tailscale may first need Funnel allowed
 /// for this machine: its link is passed on, and the result is checked, not assumed.
 pub fn publish(on: bool) -> anyhow::Result<Option<String>> {
+    if on {
+        crate::settings::allow_outside()?;
+    }
     anyhow::ensure!(!on || grants::load().enabled, "Agents from other devices are off. Turn them on first: glass agents on");
     // Known before anything changes, so a failure here leaves nothing published.
     let host = crate::status::read()
@@ -240,15 +243,16 @@ const FUNNEL_CHECK: Duration = Duration::from_secs(60);
 /// What it takes to bring the store and Tailscale in step.
 #[derive(Debug, PartialEq)]
 enum FunnelStep {
-    /// Published, but agents are off (a policy, or an unpublish that failed): stop publishing.
+    /// Published, but agents are off (a policy, or an unpublish that failed) or only the
+    /// tailnet may reach this computer: stop publishing.
     Unpublish,
     /// Something else stopped publishing: the store says so now.
     NoteOff,
     Nothing,
 }
 
-fn funnel_step(enabled: bool, public: bool, on: bool) -> FunnelStep {
-    match (enabled, public, on) {
+fn funnel_step(allowed: bool, public: bool, on: bool) -> FunnelStep {
+    match (allowed, public, on) {
         (false, true, true) => FunnelStep::Unpublish,
         (_, true, false) => FunnelStep::NoteOff,
         _ => FunnelStep::Nothing,
@@ -263,10 +267,11 @@ fn reconcile_funnel() {
         return;
     }
     let Some(on) = funnel_on() else { return };
-    match funnel_step(store.enabled, store.public, on) {
+    let allowed = store.enabled && crate::settings::allow_outside().is_ok();
+    match funnel_step(allowed, store.public, on) {
         FunnelStep::Unpublish => {
             if let Err(e) = publish(false) {
-                warn!("agents: still published with Funnel while agents are off: {e:#}");
+                warn!("agents: still published with Funnel, though they shouldn't be: {e:#}");
             }
         }
         FunnelStep::NoteOff => {

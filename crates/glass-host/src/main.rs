@@ -1078,6 +1078,7 @@ fn main() -> Result<()> {
         matches!(&args.command, Some(Command::Support { test: false, .. })) && support::service_running();
     let support_dir = match &args.command {
         Some(Command::Support { .. }) if !support_via_service => {
+            settings::allow_outside()?;
             let dir = support::new_dir()?;
             // SAFETY: still single-threaded; nothing has read the environment yet.
             unsafe { std::env::set_var("GLASS_CONFIG_DIR", &dir) };
@@ -1502,6 +1503,7 @@ fn print_status() -> Result<()> {
             let remote = match s.remote.as_str() {
                 "ready" => "ready (glass link makes a link)",
                 "connecting" => "connecting to glassdesk.dev…",
+                _ if settings::load().tailnet_only => "off (tailnet-only is on)",
                 _ => "off (glass remote on)",
             };
             println!("  remote:           {remote}");
@@ -1642,7 +1644,7 @@ async fn run_host(args: Args) -> Result<()> {
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "localhost".into());
     let scheme = if tls.is_some() { "https" } else { "http" };
-    let listen = listen::Listen::resolve(&args.bind, &settings::load().bind).await?;
+    let listen = listen::Listen::resolve(&args.bind, &settings::load()).await?;
     info!("listening on {}", listen::describe(&listen));
     // The standard HTTPS port, if we can have it: then URLs carry no port at all.
     let https_listeners = if tls.is_some() {

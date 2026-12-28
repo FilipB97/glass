@@ -11,6 +11,9 @@ use serde::{Deserialize, Serialize};
 pub struct Settings {
     /// Ask the person at the computer before any guest (magic link) connects.
     pub ask_guests: bool,
+    /// Reached over Tailscale and no other way: remote access, quick support and publishing
+    /// agents are refused, and only this computer's Tailscale addresses are listened on.
+    pub tailnet_only: bool,
     /// Ask before anyone connects, the owner's own devices included.
     pub ask_everyone: bool,
     /// Let anyone on this computer's tailnet in without the token (as a guest), not just
@@ -188,6 +191,15 @@ pub fn load() -> Settings {
     with_policy(load_file(), &crate::policy::load())
 }
 
+/// Refuses what would let a device in from outside the tailnet, while `tailnet-only` is on.
+pub fn allow_outside() -> Result<()> {
+    anyhow::ensure!(
+        !load().tailnet_only,
+        "This computer is only reached over Tailscale. To allow more: glass config tailnet-only off"
+    );
+    Ok(())
+}
+
 fn with_policy(mut s: Settings, policy: &crate::policy::Policy) -> Settings {
     for (key, value) in policy.settings() {
         let _ = s.assign(key, value);
@@ -231,6 +243,7 @@ pub const KEYS: &[(&str, &str)] = &[
     ("ask-guests", "on/off: ask before a guest (magic link) connects"),
     ("ask-everyone", "on/off: ask before anyone connects"),
     ("tailnet-members", "on/off: anyone on this tailnet connects without the token, as a guest"),
+    ("tailnet-only", "on/off: this computer is reached over Tailscale and no other way (bind and nearby are ignored)"),
     ("nearby", "on/off: computers on the same network find this one, and can ask to connect"),
     ("account-open", "on/off: your glassdesk.dev account's passkey can open this computer (once it's pinned here by glass account add)"),
     ("record", "on/off: record every session"),
@@ -361,6 +374,7 @@ impl Settings {
             "ask-guests" => show_bool(self.ask_guests),
             "ask-everyone" => show_bool(self.ask_everyone),
             "tailnet-members" => show_bool(self.tailnet_members),
+            "tailnet-only" => show_bool(self.tailnet_only),
             "nearby" => show_bool(!self.nearby_off),
             "account-open" => show_bool(!self.account_open_off),
             "record" => show_bool(self.record),
@@ -427,6 +441,7 @@ impl Settings {
             "ask-guests" => self.ask_guests = on_off(value)?,
             "ask-everyone" => self.ask_everyone = on_off(value)?,
             "tailnet-members" => self.tailnet_members = on_off(value)?,
+            "tailnet-only" => self.tailnet_only = on_off(value)?,
             "nearby" => self.nearby_off = !on_off(value)?,
             "account-open" => self.account_open_off = !on_off(value)?,
             "record" => self.record = on_off(value)?,
