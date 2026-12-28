@@ -18,7 +18,7 @@ pub fn install() -> Result<PathBuf> {
     let plist = info_plist();
     let plist_path = contents.join("Info.plist");
     let exe = contents.join("MacOS/Glass");
-    let script = format!("#!/bin/sh\nexec \"{}\" app\n", crate::home().join(".glass/bin/glass").display());
+    let script = launcher(&crate::platform::agent::exe()?);
     let current = std::fs::read_to_string(&plist_path).is_ok_and(|p| p == plist)
         && std::fs::read_to_string(&exe).is_ok_and(|t| t == script)
         && contents.join("Resources/Glass.icns").exists();
@@ -40,6 +40,11 @@ pub fn install() -> Result<PathBuf> {
     .arg(&app)
     .status();
     Ok(app)
+}
+
+/// Starts the app from the copy of Glass that wrote the bundle.
+fn launcher(glass: &Path) -> String {
+    format!("#!/bin/sh\nexec \"{}\" app\n", glass.display())
 }
 
 /// The executable is a script, which has no architecture for macOS to read: without
@@ -119,6 +124,12 @@ pub fn open() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_app_starts_the_copy_that_installed_it() {
+        let script = super::launcher(std::path::Path::new("/Users/me/.glass-dev/bin/glass"));
+        assert_eq!(script, "#!/bin/sh\nexec \"/Users/me/.glass-dev/bin/glass\" app\n");
+    }
+
     #[test]
     fn the_app_asks_to_run_natively_on_apple_silicon() {
         let plist = super::info_plist();

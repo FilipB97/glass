@@ -1,5 +1,6 @@
 //! macOS-specific setup steps: Screen Recording and Accessibility (TCC) grants.
 
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
@@ -33,26 +34,44 @@ pub const TAILSCALE_START: &str = "Tailscale is installed but not running. Open 
 pub const TAILSCALE_SIGN_IN: &str =
     "Tailscale isn't signed in. Click its icon in the menu bar and log in.";
 
+/// As (major, minor).
+static MACOS_VERSION: LazyLock<Option<(u32, u32)>> = LazyLock::new(|| {
+    let out = std::process::Command::new("sw_vers").arg("-productVersion").output().ok()?;
+    parse_version(&String::from_utf8_lossy(&out.stdout))
+});
+
+fn parse_version(text: &str) -> Option<(u32, u32)> {
+    let mut parts = text.trim().split('.').map(|p| p.parse().ok());
+    Some((parts.next()??, parts.next().flatten().unwrap_or(0)))
+}
+
 /// macOS 15 renamed the Screen Recording pane.
 fn screen_pane_name() -> &'static str {
-    let major = std::process::Command::new("sw_vers")
-        .arg("-productVersion")
-        .output()
-        .ok()
-        .and_then(|o| {
-            String::from_utf8_lossy(&o.stdout)
-                .split('.')
-                .next()?
-                .trim()
-                .parse::<u32>()
-                .ok()
-        })
-        .unwrap_or(15);
-    if major >= 15 {
+    if MACOS_VERSION.is_none_or(|v| v >= (15, 0)) {
         "Screen & System Audio Recording"
     } else {
         "Screen Recording"
     }
+}
+
+/// macOS 27.3 renamed the pane for apps that control the Mac. Its Accessibility pane now lists
+/// only apps like screen readers.
+pub fn input_pane_name() -> &'static str {
+    input_pane_in(*MACOS_VERSION)
+}
+
+fn input_pane_in(version: Option<(u32, u32)>) -> &'static str {
+    if version.is_none_or(|v| v >= (27, 3)) {
+        "System & App Protection Override"
+    } else {
+        "Accessibility"
+    }
+}
+
+/// What to do when Glass isn't in a pane's list.
+pub fn not_listed() -> String {
+    let exe = agent::exe().map_or_else(|_| "glass".into(), |p| p.display().to_string());
+    format!("If it isn't listed, click + and choose {exe}.")
 }
 
 /// Where to allow screen capture, for messages.
@@ -65,7 +84,7 @@ pub fn screen_settings() -> String {
 
 /// Where to allow remote input, for messages.
 pub fn input_settings() -> String {
-    "System Settings › Privacy & Security › Accessibility".into()
+    format!("System Settings › Privacy & Security › {}", input_pane_name())
 }
 
 /// Opens the panes on the Mac's screen, so whoever is there (or controlling it) can click.
@@ -125,8 +144,9 @@ fn screen_recording_step(status: Status) -> Result<Status> {
         sp.error("Screen Recording still isn't allowed");
         log::warning(format!(
             "If you clicked Deny, switch Glass on in {}.\n\
-             If it isn't listed, click + and choose ~/.glass/bin/glass.",
-            screen_settings()
+             {}",
+            screen_settings(),
+            not_listed()
         ))?;
         if !crate::setup::ask_retry("Allowed it?", "Quit setup (run `glass setup` again later)")? {
             // Leave the agent stopped so it doesn't keep prompting in the background.
@@ -185,8 +205,7 @@ fn accessibility_step(status: Status) -> Result<Status> {
     }
     note(
         "Allow Glass to control the mouse and keyboard",
-        "In the Accessibility pane that opens, switch Glass on.\n\
-         If it isn't listed, click + and choose ~/.glass/bin/glass.",
+        format!("In the {} pane that opens, switch Glass on.\n{}", input_pane_name(), not_listed()),
     )?;
     permissions::open_pane(permissions::ACCESSIBILITY_PANE);
     loop {
@@ -204,8 +223,9 @@ fn accessibility_step(status: Status) -> Result<Status> {
         sp.error("Accessibility still isn't allowed");
         log::warning(format!(
             "Switch Glass on in {}.\n\
-             If it isn't listed, click + and choose ~/.glass/bin/glass.",
-            input_settings()
+             {}",
+            input_settings(),
+            not_listed()
         ))?;
         if !crate::setup::ask_retry("Allowed it?", "Quit setup (run `glass setup` again later)")? {
             // Leave the agent stopped so it doesn't keep prompting in the background.
@@ -236,6 +256,16 @@ mod tests {
 
     const EVERY: Duration = Duration::from_millis(15);
     const TICK: Duration = Duration::from_millis(1);
+
+    #[test]
+    fn the_pane_for_control_has_the_name_this_macos_gives_it() {
+        assert_eq!(input_pane_in(parse_version("26.5.1\n")), "Accessibility");
+        assert_eq!(input_pane_in(parse_version("27.2")), "Accessibility");
+        assert_eq!(input_pane_in(parse_version("27.3")), "System & App Protection Override");
+        assert_eq!(input_pane_in(parse_version("28.0")), "System & App Protection Override");
+        assert_eq!(parse_version("28"), Some((28, 0)));
+        assert_eq!(parse_version(""), None);
+    }
 
     #[test]
     fn already_allowed_needs_no_restart() {

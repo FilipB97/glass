@@ -465,7 +465,7 @@ impl GlassApp {
                         I::MousePointerClick,
                         if input { theme.success } else { theme.primary },
                         "Use the mouse and keyboard",
-                        "Accessibility.",
+                        crate::platform::setup::input_settings(),
                         h_flex().gap_2().child(state(input, false)).when(!input, |d| {
                             d.child(Button::new("allow-input").small().primary().label("Allow…").on_click(|_, _, _| {
                                 permissions::open_pane(permissions::ACCESSIBILITY_PANE)
@@ -481,7 +481,7 @@ impl GlassApp {
                     div()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child("Glass isn't in the list? Click + below it and choose glass in your home folder's .glass/bin."),
+                        .child(format!("Glass isn't in the list? Click + below it and choose {}.", actions::glass_path().display())),
                 )
             })
             .child(

@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 use std::process::Command;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 
@@ -32,9 +33,14 @@ pub fn is_installed() -> bool {
     plist_path().exists()
 }
 
+/// This binary, where it's really installed (`glass` in ~/.local/bin is a link to it).
+pub fn exe() -> Result<PathBuf> {
+    Ok(std::env::current_exe()?.canonicalize()?)
+}
+
 /// Writes the agent plist for this binary and (re)starts it.
 pub fn install(start_at_login: bool) -> Result<()> {
-    let exe = std::env::current_exe()?.canonicalize()?;
+    let exe = exe()?;
     let logs = super::log_dir();
     std::fs::create_dir_all(&logs)?;
     let plist = format!(
@@ -64,13 +70,26 @@ pub fn install(start_at_login: bool) -> Result<()> {
     std::fs::write(plist_path(), plist)?;
 
     stop();
-    let status = Command::new("launchctl")
-        .arg("bootstrap")
-        .arg(domain())
-        .arg(plist_path())
-        .status()?;
-    anyhow::ensure!(status.success(), "launchctl bootstrap failed");
+    // launchd can take a few seconds to let go of the old one, and refuses the new one until then.
+    retry(10, Duration::from_secs(1), bootstrap)?;
     restart()
+}
+
+fn bootstrap() -> Result<()> {
+    let out = Command::new("launchctl").arg("bootstrap").arg(domain()).arg(plist_path()).output()?;
+    anyhow::ensure!(out.status.success(), "launchctl: {}", String::from_utf8_lossy(&out.stderr).trim());
+    Ok(())
+}
+
+/// Runs `step` until it works, at most `tries` times; the last error if it never does.
+fn retry(tries: u32, pause: Duration, mut step: impl FnMut() -> Result<()>) -> Result<()> {
+    for _ in 1..tries {
+        if step().is_ok() {
+            return Ok(());
+        }
+        std::thread::sleep(pause);
+    }
+    step()
 }
 
 /// (Re)starts the running agent, e.g. so a newly granted permission takes effect.
@@ -96,4 +115,31 @@ pub fn uninstall() -> Result<()> {
         std::fs::remove_file(plist_path())?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_service_still_closing_is_waited_for() {
+        let mut tries = 0;
+        let started = retry(10, Duration::ZERO, || {
+            tries += 1;
+            anyhow::ensure!(tries == 3, "still closing");
+            Ok(())
+        });
+        assert!(started.is_ok());
+        assert_eq!(tries, 3, "not started again once it runs");
+    }
+
+    #[test]
+    fn a_service_that_never_starts_says_why() {
+        let mut tries = 0;
+        let started = retry(3, Duration::ZERO, || {
+            tries += 1;
+            anyhow::bail!("refused {tries}")
+        });
+        assert_eq!(started.unwrap_err().to_string(), "refused 3");
+    }
 }
