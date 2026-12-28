@@ -1598,6 +1598,7 @@ async fn control(
             && !ctx.relayed.as_ref().is_some_and(|r| r.rtp_video),
         push: crate::push::public_key(),
         push_app: true,
+        push_offline: crate::remote::enabled() || crate::testmode::enabled(),
         browse: perms.owner && perms.files,
         nack: true,
         extend: (cfg!(target_os = "macos") || crate::testmode::enabled()) && !app_only,

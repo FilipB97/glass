@@ -43,6 +43,10 @@ pub struct Kinds {
     /// a browser that doesn't know of it isn't told.
     #[serde(default)]
     pub computer: bool,
+    /// This computer can't be reached any more. Owner only, and only for the app: glassdesk.dev
+    /// is who notices (`when_offline`).
+    #[serde(default)]
+    pub offline: bool,
 }
 
 fn yes() -> bool {
@@ -51,7 +55,7 @@ fn yes() -> bool {
 
 impl Default for Kinds {
     fn default() -> Self {
-        Self { chat: true, asks: true, activity: false, computer: false }
+        Self { chat: true, asks: true, activity: false, computer: false, offline: false }
     }
 }
 
@@ -61,6 +65,7 @@ pub enum Kind {
     Ask,
     Activity,
     Computer,
+    Offline,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -135,6 +140,7 @@ impl Subscription {
             Kind::Ask => self.owner && self.kinds.asks,
             Kind::Activity => self.owner && self.kinds.activity,
             Kind::Computer => self.owner && self.kinds.computer,
+            Kind::Offline => self.owner && self.kinds.offline,
         }
     }
 }
@@ -487,7 +493,7 @@ pub fn test(id: Option<&str>) -> Result<usize> {
 /// The message: Declarative Web Push (Safari shows it with no service worker code), which
 /// other browsers hand to the service worker as is.
 fn payload(note: &Note, sub: &Subscription, badge: u32) -> Value {
-    let mut data = json!({ "kind": match note.kind { Kind::Chat => "chat", Kind::Ask => "ask", Kind::Activity => "activity", Kind::Computer => "computer" } });
+    let mut data = json!({ "kind": match note.kind { Kind::Chat => "chat", Kind::Ask => "ask", Kind::Activity => "activity", Kind::Computer => "computer", Kind::Offline => "offline" } });
     if let Some((what, id, yes, no)) = note.action {
         data["answer"] = json!({ "what": what, "id": id, "yes": yes, "no": no });
     }
@@ -602,6 +608,46 @@ pub fn agent_ask(id: u64, kind: &str, text: &str) {
 
 pub fn activity(title: &str, body: &str, tag: &str) {
     send(Note { kind: Kind::Activity, title: title.into(), body: body.into(), tag: tag.into(), action: None });
+}
+
+/// A notification left with glassdesk.dev for when this computer is gone. It's sealed for one
+/// phone like any other; the site only learns where it may send it.
+#[derive(Debug, Clone, Serialize)]
+pub struct Left {
+    /// What the phone's address has after `?to=`.
+    pub to: String,
+    pub auth: String,
+    pub body: String,
+}
+
+/// Who asked to hear when this computer goes offline.
+pub fn offline_subscribers() -> Vec<Subscription> {
+    let asked = |all: Vec<Subscription>| all.into_iter().filter(|s| s.wants(Kind::Offline)).collect::<Vec<_>>();
+    if asked(load().subscriptions).is_empty() {
+        return Vec::new();
+    }
+    drop_lapsed();
+    asked(load().subscriptions)
+}
+
+/// What to leave with the site at `base` for them (`remote::signal`).
+pub fn when_offline(subs: &[Subscription], base: &str) -> Vec<Left> {
+    let note = Note {
+        kind: Kind::Offline,
+        title: "Offline".into(),
+        body: "It went to sleep, shut down or lost its connection.".into(),
+        tag: "offline".into(),
+        action: None,
+    };
+    let at = format!("{}/api/push?to=", base.trim_end_matches('/'));
+    subs.iter()
+        .filter_map(|s| {
+            let to = s.endpoint.strip_prefix(&at)?.to_string();
+            let key = |k: &str| B64.decode(k.trim_end_matches('=')).ok();
+            let body = encrypt(&serde_json::to_vec(&payload(&note, s, s.unread.saturating_add(1))).ok()?, &key(&s.p256dh)?, &key(&s.auth)?).ok()?;
+            Some(Left { to, auth: authorization(&s.endpoint).ok()?, body: B64.encode(body) })
+        })
+        .collect()
 }
 
 /// How often the disk is looked at.
@@ -804,6 +850,28 @@ mod tests {
     fn a_browser_that_never_heard_of_it_is_not_told_about_the_disk() {
         let k: Kinds = serde_json::from_str(r#"{"chat":true,"asks":true,"activity":true}"#).unwrap();
         assert!(!k.computer);
+    }
+
+    #[test]
+    fn what_is_left_for_when_it_goes_offline() {
+        let sub = |endpoint: &str, owner: bool, kinds: &str| -> Subscription {
+            let key = B64.encode(EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &SystemRandom::new()).unwrap().as_ref(), &SystemRandom::new()).unwrap().public_key().as_ref());
+            serde_json::from_value(json!({ "id": "i", "endpoint": endpoint, "p256dh": key, "auth": B64.encode([7; 16]), "key": "k", "device": "d", "url": "", "owner": owner, "kinds": serde_json::from_str::<Value>(kinds).unwrap(), "created": 1 })).unwrap()
+        };
+        let app = "https://glassdesk.dev/api/push?to=abc";
+        assert!(!sub(app, true, "{}").wants(Kind::Offline), "off until it's asked for");
+        assert!(!sub(app, false, r#"{"offline":true}"#).wants(Kind::Offline), "not for guests");
+        let phone = sub(app, true, r#"{"offline":true}"#);
+        assert!(phone.wants(Kind::Offline));
+        // A browser's push service isn't the site's to send to.
+        let browser = sub("https://web.push.apple.com/QO", true, r#"{"offline":true}"#);
+        let left = when_offline(&[phone, browser], "https://glassdesk.dev/");
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].to, "abc");
+        assert!(left[0].auth.starts_with("vapid t="));
+        assert!(!String::from_utf8_lossy(&B64.decode(&left[0].body).unwrap()).contains("Offline"), "only the phone can read it");
+        // The site takes this much (`MAX_MESSAGE`, `keepNotes`).
+        assert!(left[0].body.len() < 3840 && left[0].auth.len() < 1024);
     }
 
     #[test]

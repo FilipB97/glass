@@ -1331,7 +1331,7 @@ async fn async_main(args: Args) -> Result<()> {
                         println!("No devices get notifications. Turn them on in a viewer: the bell in its toolbar.");
                     }
                     for s in subs {
-                        let kinds = [(s.kinds.chat, "messages"), (s.owner && s.kinds.asks, "questions"), (s.owner && s.kinds.activity, "activity"), (s.owner && s.kinds.computer, "disk space")]
+                        let kinds = [(s.kinds.chat, "messages"), (s.owner && s.kinds.asks, "questions"), (s.owner && s.kinds.activity, "activity"), (s.owner && s.kinds.computer, "disk space"), (s.owner && s.kinds.offline, "going offline")]
                             .into_iter()
                             .filter_map(|(on, k)| on.then_some(k))
                             .collect::<Vec<_>>()

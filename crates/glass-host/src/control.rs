@@ -530,6 +530,8 @@ pub struct Features {
     /// The iPhone and iPad app may subscribe too: notifications through glassdesk.dev, about
     /// this computer's disk as well, and answers with `Hello`'s `act`.
     pub push_app: bool,
+    /// It can also have glassdesk.dev tell the app when it goes offline: while remote access is on.
+    pub push_offline: bool,
     /// Sends lost fragments again when asked (`KIND_NACK`).
     pub nack: bool,
     /// The file browser (owners with files allowed).
