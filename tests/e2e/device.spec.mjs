@@ -62,11 +62,24 @@ test.describe('notifications', () => {
     await expect.poll(() => host.cli('notifications')).toMatch(/Chrome on \w+\s+messages, questions/);
     await expect.poll(() => actionKey(owner)).toBeTruthy();
 
+    // Its disk is almost full: said once, and not at all to those who don't care to know.
+    const gb = 1_000_000_000;
+    const low = async () => (await pushes(host)).filter((p) => p.payload.notification.title.includes('disk')).length;
+    const item = owner.locator('#device-panel [role^="menuitem"]', { hasText: 'Low disk space' });
+    await expect(item).toHaveAttribute('aria-checked', 'true');
+    await host.post(`/test/disk?free=${4 * gb}&total=${500 * gb}`);
+    await expect.poll(low).toBe(1);
+    await item.click();
+    await expect.poll(() => host.cli('notifications')).not.toMatch(/disk|computer/i);
+    await host.post(`/test/disk?free=${400 * gb}&total=${500 * gb}`);
+    await host.post(`/test/disk?free=${4 * gb}&total=${500 * gb}`);
+
     // A message from the person at the computer.
     host.cli('chat', 'back in five');
     await expect.poll(async () => (await pushes(host)).map((p) => p.payload.notification.body)).toContain('back in five');
+    expect(await low()).toBe(1);
     const chat = (await pushes(host)).find((p) => p.payload.notification.body === 'back in five');
-    expect(chat.payload).toMatchObject({ web_push: 8030, app_badge: 1, notification: { navigate: `${host.base}/` } });
+    expect(chat.payload).toMatchObject({ web_push: 8030, app_badge: 2, notification: { navigate: `${host.base}/` } });
 
     // Someone asks to connect: Allow from the notification lets them in.
     host.cli('config', 'ask-everyone', 'on');
