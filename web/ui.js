@@ -239,7 +239,7 @@ function formatClock(s) {
   return m < 60 ? `${m}:${two(s % 60)}` : `${Math.floor(m / 60)}:${two(m % 60)}:${two(s % 60)}`;
 }
 
-export function createUI({ onOpenMachines, onSelectMachine, onWakeMachine = () => {}, onSelectDisplay, onSharp, onListWindows, onSelectWindow, onShortcut, shortcuts, swapCmdOption, onSwapCmdOption, ctrlAsCmd, onCtrlAsCmd, pcKeyboard, onPcKeyboard, onKeyboard, onUploadFiles, onRequestFiles, onAudio, onMic, onTalk = () => {}, onCamera = () => {}, onFullscreen, onToggleStats, onPrivacy, onUnlockSetup, onHardware = () => {}, onRestart, onSas, onToken, onTerminal = () => {}, onOpenDevice = () => {}, onOpenMore = () => {}, onTrackpad = () => {}, onPad = () => {}, autoKeyboard = null, reverseScroll = null, viewerKeys = null, onExtend = () => {}, resolution = 'auto', onResolution, lowData = false, onLowData, fitSizes = () => [], deviceName = () => 'device' }) {
+export function createUI({ onOpenMachines, onSelectMachine, onWakeMachine = () => {}, onSelectDisplay, onSharp, onListWindows, onSelectWindow, onShortcut, shortcuts, swapCmdOption, onSwapCmdOption, ctrlAsCmd, onCtrlAsCmd, pcKeyboard, onPcKeyboard, onKeyboard, onUploadFiles, onRequestFiles, onAudio, onMic, onTalk = () => {}, onCamera = () => {}, onFullscreen, onToggleStats, onPrivacy, onUnlockSetup, onHardware = () => {}, onRestart, onSas, onToken, onTerminal = () => {}, onOpenDevice = () => {}, onOpenMore = () => {}, onTrackpad = () => {}, onPad = () => {}, autoKeyboard = null, reverseScroll = null, onDictation = null, viewerKeys = null, onExtend = () => {}, resolution = 'auto', onResolution, lowData = false, onLowData, fitSizes = () => [], deviceName = () => 'device' }) {
   const toolbar = $('toolbar');
   const keys = $('keys');
   const menus = Object.fromEntries(['machines', 'displays', 'shortcuts', 'more', 'ports', 'device'].map((name) => [
@@ -799,6 +799,7 @@ export function createUI({ onOpenMachines, onSelectMachine, onWakeMachine = () =
         el.checked = on;
       }));
     }
+    if (onDictation && canInput) items.push(menuItem('Dictation…', 'Language, your words, history', onDictation));
     if (reverseScroll && canInput) {
       items.push(checkItem('Reverse scrolling', 'For a computer that turns it around itself', reverseScroll.on(), (on, el) => {
         reverseScroll.set(on);
