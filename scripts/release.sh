@@ -1,9 +1,11 @@
 #!/bin/sh
-# Ships the version in Cargo.toml: tags it, waits for the Release workflow to publish it on
-# GitHub, then deploys glassdesk.dev with wrangler (your own `wrangler login`) so the
-# installer, downloads and in-app updates serve it, and updates the Homebrew cask.
+# Ships the version in Cargo.toml, on a Mac with the signing key (~/.config/glass-release):
+# tests, builds and signs the Mac downloads here, tags, waits for the Release workflow to put
+# the Linux and Windows ones in a draft, adds the Mac ones and publishes it. Then deploys
+# glassdesk.dev with wrangler (your own `wrangler login`) so the installer, downloads and
+# in-app updates serve it, and updates the Homebrew cask.
 # Run from main once the release PR merged.
-#   scripts/release.sh            tag, wait, deploy
+#   scripts/release.sh            test, build, tag, wait, publish, deploy
 #   scripts/release.sh deploy     just the deploy (the GitHub release already exists)
 set -eu
 cd "$(dirname "$0")/.."
@@ -16,6 +18,25 @@ if [ "${1:-}" != deploy ]; then
   git fetch -q origin main --tags
   test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" || { echo "Check out an up-to-date main first."; exit 1; }
   grep -qx "## $version" CHANGELOG.md || { echo "CHANGELOG.md has no '## $version' entry."; exit 1; }
+  [ "$(uname -s)" = Darwin ] || { echo "The Mac downloads are built here: run this on a Mac."; exit 1; }
+  # Only what's committed goes into a release.
+  stray=$(git status --porcelain --ignored -- crates web native Cargo.toml Cargo.lock)
+  [ -z "$stray" ] || { echo "Not in the commit, so not in a release:"; echo "$stray"; exit 1; }
+  if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+    test "$(git rev-parse "$tag^{commit}")" = "$(git rev-parse HEAD)" || { echo "$tag is already on another commit."; exit 1; }
+  fi
+  if [ "$(gh release view "$tag" -R "$repo" --json isDraft -q .isDraft 2>/dev/null)" = false ]; then
+    echo "$tag is already published. To deploy it: scripts/release.sh deploy"; exit 1
+  fi
+
+  # The Mac downloads first: a problem here stops before anything is tagged. Leaves some
+  # processors free, for whoever is using this Mac.
+  cpus=$(sysctl -n hw.ncpu)
+  export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-$(( cpus > 5 ? cpus - 4 : 1 ))}"
+  nice scripts/test.sh mac
+  rm -f dist/glass-"$version"-darwin-*
+  GLASS_RELEASE=1 nice scripts/package.sh macos
+
   if ! git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
     git tag "$tag"
     git push -q origin "$tag"
@@ -35,14 +56,30 @@ if [ "${1:-}" != deploy ]; then
   while :; do
     state=$(gh run view "$run" -R "$repo" --json status,conclusion -q '.status + " " + .conclusion' 2>/dev/null) || { sleep 30; continue; }
     case "$state" in
-      "completed success") echo "Release $tag published."; break ;;
+      "completed success") echo "The Linux and Windows downloads are ready."; break ;;
       completed*) echo "The Release run ended: ${state#completed }. See: gh run view $run -R $repo"; exit 1 ;;
     esac
     sleep 30
   done
+
+  gh release upload "$tag" -R "$repo" --clobber dist/glass-"$version"-darwin-*
+  # Every download, each with its checksum, before anyone can see it.
+  assets=$(gh release view "$tag" -R "$repo" --json assets -q '.assets[].name')
+  for file in darwin-universal.tar.gz darwin-arm64.tar.gz darwin-x86_64.tar.gz \
+    linux-x86_64.tar.gz linux-aarch64.tar.gz \
+    windows-x86_64.zip windows-x86_64.msi windows-arm64.zip windows-arm64.msi; do
+    for name in "glass-$version-$file" "glass-$version-$file.sha256"; do
+      echo "$assets" | grep -qxF "$name" || { echo "The draft of $tag has no $name."; exit 1; }
+    done
+  done
+  # A version with a suffix is a pre-release: never "Latest", and the site keeps the last release.
+  case "$version" in
+    *-*) gh release edit "$tag" -R "$repo" --draft=false >/dev/null; echo "Pre-release $tag published."; exit 0 ;;
+    *) gh release edit "$tag" -R "$repo" --draft=false --latest >/dev/null; echo "Release $tag published." ;;
+  esac
 fi
 
-gh release view "$tag" -R "$repo" >/dev/null || { echo "No GitHub release $tag yet."; exit 1; }
+[ "$(gh release view "$tag" -R "$repo" --json isDraft -q .isDraft)" = false ] || { echo "$tag isn't published on GitHub yet."; exit 1; }
 
 # Deploy from a clean copy of the tag; the build fetches the release files into its ../dist.
 tree=$(mktemp -d)/glass

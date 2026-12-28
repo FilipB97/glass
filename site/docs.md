@@ -702,7 +702,7 @@ Hyprland keeps its own Super shortcuts. In fullscreen (Ctrl+Shift+F), Chromium's
 
 ## Code signing policy
 
-Glass's programs are signed in GitHub Actions ([release.yml](https://github.com/Ntarasiuk/glass/blob/main/.github/workflows/release.yml)), built from this repository's source and nothing else: macOS builds with Glass's own key, Windows builds (`glass.exe`, `glassw.exe` and the MSI) with an Authenticode certificate. Only Glass's own code is signed, never third-party programs.
+Glass's programs are built from this repository's source and nothing else. Windows builds (`glass.exe`, `glassw.exe` and the MSI) are built and signed in GitHub Actions ([release.yml](https://github.com/Ntarasiuk/glass/blob/main/.github/workflows/release.yml)), with an Authenticode certificate. macOS builds are made and signed on the maintainer's Mac ([release.sh](https://github.com/Ntarasiuk/glass/blob/main/scripts/release.sh)), with Glass's own key. Only Glass's own code is signed, never third-party programs.
 
 Windows signing is being set up through SignPath Foundation's free program for open-source projects. Until it's in place, the Windows downloads are unsigned: SmartScreen may warn before the MSI runs (**More info › Run anyway**), and a PC with Smart App Control turned on may block Glass. Each release's notes say whether its Windows builds are signed.
 

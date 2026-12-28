@@ -2,6 +2,7 @@ name: Warm release cache
 
 # A release runs on a tag, and a tag can only restore caches saved on main. This builds the
 # release profile on main whenever the dependencies change, so a release compiles only glass-host.
+# (Mac releases build on the maintainer's Mac.)
 # Run it by hand to refresh the cache.
 on:
   push:
@@ -14,19 +15,6 @@ on:
   workflow_dispatch:
 
 jobs:
-  macos:
-    runs-on: macos-latest
-    strategy:
-      matrix:
-        target: [aarch64-apple-darwin, x86_64-apple-darwin]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with: { targets: '${{ matrix.target }}' }
-      - uses: Swatinem/rust-cache@v2
-        with: { shared-key: 'release-${{ matrix.target }}' }
-      - run: cargo build --release -p glass-host --target ${{ matrix.target }}
-
   linux:
     runs-on: ${{ matrix.runner }}
     strategy:

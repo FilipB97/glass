@@ -5,6 +5,7 @@
 #                                 when it's running)
 #   scripts/package.sh macos      just macOS
 #   scripts/package.sh linux      just Linux
+# GLASS_RELEASE=1 (scripts/release.sh) stops at a Mac build that is unsigned or lacks dictation.
 # Layout: glass/bin/glass, glass/share/glass/web/*, and on macOS
 # glass/share/glass/GlassMicrophone.driver (native/glass-mic; `glass mic install`) and
 # glass/share/glass/libglassnowplaying.dylib (native/now-playing: what the Mac is playing)
@@ -36,12 +37,14 @@ tarball() {
 }
 
 package_macos() {
-  # CI builds the two architectures on separate runners and sets GLASS_PREBUILT.
-  if [ -z "${GLASS_PREBUILT:-}" ]; then
-    for target in aarch64-apple-darwin x86_64-apple-darwin; do
-      cargo build --release -p glass-host --target "$target"
-    done
-  fi
+  for target in aarch64-apple-darwin x86_64-apple-darwin; do
+    cargo build --release -p glass-host --target "$target"
+    # native/speech is left out without the macOS 26 SDK: a release must have it.
+    otool -L "target/$target/release/glass-host" | grep -q /Speech.framework/ || {
+      echo "built without dictation ($target): that needs Xcode 26 or newer" >&2
+      [ -z "${GLASS_RELEASE:-}" ] || exit 1
+    }
+  done
   universal=$(mktemp)
   lipo -create -output "$universal" \
     target/aarch64-apple-darwin/release/glass-host \
@@ -68,7 +71,7 @@ package_macos() {
     rcodesign sign --pem-file "$key" --pem-file "$cert" --binary-identifier dev.glassdesk.nowplaying "$nowplaying" >/dev/null
     codesign -dr - "$driver" 2>&1 | grep -q 'identifier "dev.glassdesk.microphone"' || { echo "driver signing check failed" >&2; exit 1; }
     echo "signed macOS binary (dev.glassdesk.glass) and Glass Microphone"
-  elif [ -n "${CI:-}" ]; then
+  elif [ -n "${GLASS_RELEASE:-}" ]; then
     echo "error: release builds must be signed (set GLASS_SIGNING_KEY / GLASS_SIGNING_CERT, install rcodesign)" >&2
     exit 1
   else
@@ -80,7 +83,7 @@ package_macos() {
   thin=$(mktemp)
   for arch in arm64 x86_64; do
     lipo "$universal" -thin "$arch" -output "$thin"
-    codesign --verify --strict "$thin" 2>/dev/null || [ -z "${CI:-}" ] || { echo "signing check failed ($arch)" >&2; exit 1; }
+    codesign --verify --strict "$thin" 2>/dev/null || [ -z "${GLASS_RELEASE:-}" ] || { echo "signing check failed ($arch)" >&2; exit 1; }
     tarball "darwin-$arch" "$thin" "$driver" "$nowplaying"
   done
   rm -f "$universal" "$thin"
