@@ -163,7 +163,8 @@ jobs:
         run: |
           GLASS_TEAM= xcodegen
           sim=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0].udid')
-          xcodebuild -project Glass.xcodeproj -scheme Glass -destination "id=$sim" -derivedDataPath build -only-testing:GlassTests CODE_SIGNING_ALLOWED=NO test
+          # Signed for this machine alone: without it, no keychain or folder is shared with the extensions.
+          xcodebuild -project Glass.xcodeproj -scheme Glass -destination "id=$sim" -derivedDataPath build -only-testing:GlassTests CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- test
 
   android:
     needs: changes
