@@ -12,7 +12,7 @@ settings:
     # Yours, for your own build: `xcodegen` with GLASS_TEAM set.
     DEVELOPMENT_TEAM: ${GLASS_TEAM}
     CODE_SIGN_STYLE: Automatic
-    MARKETING_VERSION: "0.27.3"
+    MARKETING_VERSION: "0.28.0"
     CURRENT_PROJECT_VERSION: "1"
     GLASS_BASE: https://glassdesk.dev
     # The Rust half is built for one processor type at a time.
