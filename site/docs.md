@@ -29,7 +29,7 @@ Features:
 - **File transfer.** Send files from the iPad to the Mac's Downloads folder, or pick files on the Mac and save them on the iPad. Transfers are direct and peer-to-peer.
 - **A file browser.** The owner browses the computer's folders in the viewer (Files): previews, download, upload into any folder, new folder, rename, move to the Trash.
 - **Auto-reconnect.** Survives iPad tab suspension, network changes, and host restarts. A file being sent when the connection drops carries on where it stopped once it's back.
-- **Notifications.** On your phone, iPad or laptop, even with Glass closed: an agent needs you, someone asks to connect (Allow or Deny right from the notification), or a message. End-to-end encrypted, per device, and off until you turn them on.
+- **Notifications.** On your phone, iPad or laptop, even with Glass closed: an agent needs you, someone asks to connect (Allow or Deny right from the notification), its disk is almost full, or a message. End-to-end encrypted, per device, and off until you turn them on.
 - **A real app on every device.** Install it from the browser (Add to Home Screen on iPhone and iPad): its own icon with a badge, a shortcut to each of your machines, sharing photos and files to the Mac from any app, and it opens even when the computer is asleep to say so.
 - **Self-updating client.** Open tabs reload when the Mac is updated.
 - **Secure by default.** Devices on your own Tailscale tailnet are let in automatically; anything else needs an access token.

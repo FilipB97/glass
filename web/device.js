@@ -362,6 +362,7 @@ export function createDevice({ ui, edges, push, control, log, input, screens, st
       items.push(kind('Messages', 'chat', 'chat'));
       if (push.owner) {
         items.push(kind('Questions', 'agents, people asking to connect', 'asks'));
+        items.push(kind('Low disk space', 'when it\'s almost full', 'computer'));
         items.push(kind('Activity', 'someone joined, updates', 'activity'));
       }
     } else if (state === 'off' || state === 'install') {

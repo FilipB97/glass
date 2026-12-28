@@ -41,7 +41,7 @@ export function createPush({ control, log, toast, url, actions = true }) {
   let subscription; // this browser's PushSubscription, if notifications are on
   let listeners = [];
   let welcomes = 0; // which `connected` is the latest: a later host's supersedes an earlier one's
-  let kinds = { chat: true, asks: true, activity: false, ...JSON.parse(storage((s) => s.getItem(KINDS_KEY)) ?? '{}') };
+  let kinds = { chat: true, asks: true, activity: false, computer: true, ...JSON.parse(storage((s) => s.getItem(KINDS_KEY)) ?? '{}') };
 
   const ready = 'serviceWorker' in navigator
     ? navigator.serviceWorker.register('sw.js', { scope: './' }).then((r) => (registration = r)).catch((e) => log('warn', `service worker: ${e.message ?? e}`))
