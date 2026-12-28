@@ -1613,6 +1613,7 @@ async fn control(
         tunnels: terminal && perms.owner,
         resume: true,
         voice: perms.owner && crate::voice::supported(),
+        dictate: perms.owner && crate::speech::supported(),
         camera: perms.owner && crate::camera::supported(),
         unlock: perms.owner && crate::unlock::supported(),
         hardware: perms.owner && crate::hardware::supported(),
@@ -1758,6 +1759,7 @@ async fn control(
     // This viewer's microphone: let go of however the session ends.
     let mut mic = crate::mic::Session::new(ctx.mic_on.clone());
     let mut voice = crate::voice::Session::new(ctx.mic_on.clone(), device.clone());
+    let mut speech = crate::speech::Session::new(ctx.ctl_tx.clone());
     let mut camera = crate::camera::Session::new(device.clone());
     let mut hardware = crate::hardware::Session::new(perms.owner);
     let refuse = |msg: &str| {
@@ -2303,6 +2305,8 @@ async fn control(
                     refuse(&format!("{e:#}"));
                 }
             }
+            ClientMsg::Dictate(_) if guest => refuse(OWNER_ONLY),
+            ClientMsg::Dictate(msg) => speech.handle(msg),
             ClientMsg::Camera { .. } if guest => refuse(OWNER_ONLY),
             ClientMsg::Camera { on } => {
                 if let Err(e) = camera.set(on, ctx.ctl_tx.clone()) {

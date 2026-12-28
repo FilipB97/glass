@@ -2,7 +2,11 @@
 
 import { Host, expectVideo, test, expect, toolbarClick, tapSheetSwitch } from './harness.mjs';
 
-test.use({ viewport: { width: 1440, height: 900 } });
+test.use({
+  viewport: { width: 1440, height: 900 },
+  permissions: ['microphone'],
+  launchOptions: { args: ['--autoplay-policy=no-user-gesture-required', '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] },
+});
 
 const it = test.extend({
   host: async ({}, use) => {
@@ -13,8 +17,10 @@ const it = test.extend({
 });
 
 /** `online`: it can't do it on this device. */
-async function open(page, host, { online = false, used = true } = {}) {
-  await page.addInitScript(({ online, used }) => {
+async function open(page, host, { online = false, used = true, none = false, there = false } = {}) {
+  // Unless it's about the computer doing the listening, it can't.
+  await host.post(`/test/speech-missing?on=${!there}`);
+  await page.addInitScript(({ online, used, none }) => {
     window.speech = { starts: [], hear: (text, final = false) => window.speech.now?.say(text, final), fail: (error) => window.speech.now?.fail(error) };
     class Fake {
       results = [];
@@ -40,9 +46,9 @@ async function open(page, host, { online = false, used = true } = {}) {
     }
     if (!online) Fake.prototype.processLocally = false;
     else delete Fake.available;
-    window.SpeechRecognition = window.webkitSpeechRecognition = Fake;
+    window.SpeechRecognition = window.webkitSpeechRecognition = none ? undefined : Fake;
     if (used && !localStorage.getItem('glass.dictation')) localStorage.setItem('glass.dictation', JSON.stringify({ used: true, key: 'AltRight' }));
-  }, { online, used });
+  }, { online, used, none });
   await page.goto(host.url());
   await expectVideo(page);
   await expect(page.locator('#btn-dictate')).not.toHaveClass(/hidden/);
@@ -279,4 +285,68 @@ it('in the chat it goes into the message, not to the computer', async ({ page, h
   await page.locator('.chat-form .dictate').click();
   await expect(field).toHaveValue('Hi see you there');
   expect(await typed(host)).toEqual([]);
+});
+
+test.describe('understood by the computer', () => {
+  const asked = async (host) => (await host.get('/test/records?kind=speech')).records;
+
+  it('in a browser that can\'t (Firefox), its sound goes there and the words are typed', async ({ page, host }) => {
+    await open(page, host, { none: true, there: true, used: false });
+    await page.locator('#btn-dictate').click();
+    await expect(page.locator('#toasts')).toContainText('Dictation is ready');
+    expect(await asked(host)).toEqual([{ prepare: 'en-US' }]);
+    await page.locator('#btn-dictate').click();
+    await expect(panel(page)).toContainText('Um, what was');
+    await page.waitForTimeout(1500); // the made-up microphone beeps once a second
+    await page.locator('#btn-dictate').click();
+    await expect.poll(() => typed(host)).toEqual(['What was said there.']);
+    const [, start, sound] = await asked(host);
+    expect(start).toEqual({ start: 'en-US', words: [] });
+    expect(sound.ms).toBeGreaterThan(1200);
+    expect(sound.loudest).toBeGreaterThan(500);
+    expect(await page.evaluate(() => localStorage.getItem('glass.dictation'))).toContain('"online":false');
+  });
+
+  it('comes before a service online, without a question; this device comes before both', async ({ page, host }) => {
+    await open(page, host, { online: true, there: true });
+    await page.locator('#btn-dictate').click();
+    await expect(panel(page)).toContainText('Um, what was');
+    await panel(page).getByRole('button', { name: 'Cancel dictation' }).click();
+    await expect(page.getByRole('alertdialog')).toHaveCount(0);
+    expect(await page.evaluate(() => window.speech.starts)).toEqual([]);
+    expect(await typed(host)).toEqual([]);
+  });
+
+  it('can be chosen, and unchosen', async ({ page, host }) => {
+    await open(page, host, { there: true });
+    await page.locator('#btn-dictate').click();
+    await expect.poll(() => page.evaluate(() => window.speech.starts.length)).toBe(1);
+    await panel(page).getByRole('button', { name: 'Cancel dictation' }).click();
+    const settings = page.locator('#dictation-setup');
+    await toolbarClick(page, 'btn-more');
+    await page.locator('#more-panel [role^="menuitem"]', { hasText: 'Dictation…' }).click();
+    await settings.getByLabel('Understood by').selectOption('computer');
+    await settings.getByLabel('Your words').fill('kubectl');
+    if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/where.png` });
+    await settings.getByRole('button', { name: 'Done' }).click();
+    await expect.poll(async () => (await asked(host)).length).toBe(1);
+    await page.waitForTimeout(200);
+    await page.locator('#btn-dictate').click();
+    await expect(panel(page)).toContainText('Um, what was');
+    await page.locator('#btn-dictate').click();
+    await expect.poll(() => typed(host)).toEqual(['What was said there.']);
+    expect((await asked(host))[1]).toEqual({ start: 'en-US', words: ['kubectl'] });
+    expect(await page.evaluate(() => window.speech.starts.length)).toBe(1);
+  });
+
+  it('isn\'t for guests, and without either there is no button', async ({ browser, page, host }) => {
+    await open(page, host, { there: true });
+    const { url } = JSON.parse(host.cli('link', '--tailnet', '--json', '--for', '1h'));
+    const guest = await (await browser.newContext()).newPage();
+    await guest.addInitScript(() => { window.SpeechRecognition = window.webkitSpeechRecognition = undefined; });
+    await guest.goto(`${host.base}/#l=${url.match(/#l=([0-9a-f]{32})$/)[1]}`);
+    await expectVideo(guest);
+    await expect(guest.locator('#btn-keyboard')).toBeVisible();
+    await expect(guest.locator('#btn-dictate')).toBeHidden();
+  });
 });

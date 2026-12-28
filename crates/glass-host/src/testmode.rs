@@ -97,6 +97,47 @@ pub fn record_mic(bytes: usize) {
     record("mic", serde_json::json!(bytes));
 }
 
+/// This computer doesn't understand speech (`POST /test/speech-missing?on=`).
+static SPEECH_MISSING: AtomicBool = AtomicBool::new(false);
+
+pub fn deaf_to_speech() -> bool {
+    SPEECH_MISSING.load(Ordering::Relaxed)
+}
+
+/// Gets a language ready at once. What's asked is at /test/records?kind=speech.
+pub fn speech_ready(language: &str, mut tell: Box<dyn FnMut(Option<String>) + Send>) {
+    record("speech", serde_json::json!({ "prepare": language }));
+    tell(None);
+}
+
+/// Stands in for understanding speech: it hears how long the sound was, and how loud.
+pub struct Listening {
+    heard: usize,
+    loudest: u16,
+    tell: Option<Box<dyn FnMut(Option<String>) + Send>>,
+}
+
+impl Listening {
+    pub fn new(language: &str, words: Vec<String>, tell: Box<dyn FnMut(Option<String>) + Send>) -> Self {
+        record("speech", serde_json::json!({ "start": language, "words": words }));
+        Self { heard: 0, loudest: 0, tell: Some(tell) }
+    }
+    pub fn sound(&mut self, samples: &[i16]) {
+        self.heard += samples.len();
+        self.loudest = self.loudest.max(samples.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0));
+        if let Some(tell) = &mut self.tell {
+            tell(Some("Um, what was".into()));
+        }
+    }
+    pub fn finish(&mut self) {
+        record("speech", serde_json::json!({ "ms": self.heard / 16, "loudest": self.loudest }));
+        if let Some(mut tell) = self.tell.take() {
+            tell(Some("Um, what was said there.".into()));
+            tell(None);
+        }
+    }
+}
+
 /// No microphone driver yet (`POST /test/mic-missing?on=`), until someone installs it.
 static MIC_MISSING: AtomicBool = AtomicBool::new(false);
 
@@ -1174,6 +1215,7 @@ pub fn routes(events: broadcast::Sender<ServerMsg>, downloads: PathBuf) -> axum:
         })
         .route("/test/password", post(|Query(q): Query<PasswordQuery>| async move { crate::unlock::fake::set_password(q.is) }))
         .route("/test/mic-missing", post(|Query(q): Query<PauseQuery>| async move { MIC_MISSING.store(q.on, Ordering::Relaxed) }))
+        .route("/test/speech-missing", post(|Query(q): Query<PauseQuery>| async move { SPEECH_MISSING.store(q.on, Ordering::Relaxed) }))
         .route("/test/hardware", post(|Query(q): Query<HardwareQuery>| async move {
             for (name, on) in [(q.plug, true), (q.unplug, false)] {
                 if let Some(name) = name {

@@ -588,7 +588,7 @@ const ui = createUI({
     onConnectionStatus('restarting');
   },
   onTerminal: () => terminal.toggle(),
-  onDictation: dictation.supported ? () => dictation.openSettings() : null,
+  dictation: { usable: () => dictation.usable, open: () => dictation.openSettings() },
   reverseScroll: {
     on: () => storage((s) => s.getItem(REVERSE_KEY)) === '1',
     set: (on) => {
@@ -1269,9 +1269,8 @@ function onControl(msg) {
       features = msg.features ?? {};
       inputAllowed = perms.input;
       keyBar?.connected(perms.input);
-      dictation.connected(perms.input);
-      keyBar?.setDictate(perms.input);
-      document.getElementById('btn-dictate').classList.toggle('hidden', !dictation.supported || !perms.input);
+      dictation.connected(perms.input, features.dictate);
+      keyBar?.setDictate(dictation.usable);
       input.setGestures(perms.input && msg.features?.gestures);
       ui.setPerms(perms);
       chat.setAvailable(true);
@@ -1434,6 +1433,9 @@ function onControl(msg) {
       sharpMode = msg.mode;
       ui.setSharp({ mode: msg.mode });
       log('info', `sharp text: ${msg.mode}`);
+      break;
+    case 'dictation':
+      dictation.heard(msg);
       break;
     case 'textFocus':
       keyBar?.textFocus(msg.on);
