@@ -1,6 +1,7 @@
 // Dictation: hold the button, speak, let go, and it's typed where the computer's text cursor
-// is (or in the chat box here). The browser turns speech into text: on this device where it
-// can, else online, which is asked about once. Glass sends the computer only the words.
+// is (or in the chat box here). The browser turns speech into text on this device where it can.
+// Else the owner's computer does, if it's able to (the host's speech.rs), else the browser's
+// maker does, online, which is asked about once.
 // The rules are the iPhone app's (spoken.js).
 
 import './vendor/ui-sdk/web/dialog.js';
@@ -15,6 +16,8 @@ const MOST_KEPT = 50;
 const MOST_WORDS = 100;
 /** The last words have this long to settle after letting go. */
 const PATIENCE_MS = 2000;
+const PATIENCE_THERE_MS = 8000; // the sound may still be on its way
+const SEND_SAMPLES = 1600; // a tenth of a second at a time
 const UNDO_MS = 6000;
 const WATCH_MS = 10_000; // after the last of it
 /** Getting a language onto this device: some browsers say they will and never do. */
@@ -23,7 +26,9 @@ const INSTALL_MS = 120_000;
 const KEY_DELAY_MS = 150;
 
 const Recognition = window.SpeechRecognition ?? window.webkitSpeechRecognition;
-const supported = Boolean(Recognition && window.isSecureContext);
+// Whether the computer could do the listening: it's sent the sound.
+const canSend = Boolean(navigator.mediaDevices?.getUserMedia && window.AudioWorkletNode);
+const supported = Boolean(window.isSecureContext && (Recognition || canSend));
 const android = /Android/.test(navigator.userAgent);
 const mac = /Macintosh|Mac OS X/.test(navigator.userAgent) && navigator.maxTouchPoints < 2;
 const maker = /Edg\//.test(navigator.userAgent) ? 'Microsoft' : /Chrome\/|CriOS\//.test(navigator.userAgent) ? 'Google' : /Safari\//.test(navigator.userAgent) ? 'Apple' : 'its maker';
@@ -105,6 +110,140 @@ function listen({ language, local, phrases, onText, onFail }) {
   };
 }
 
+/**
+ * The same, understood by the computer: it's sent the sound (16 kHz, over the control stream, so
+ * none of it is lost) and says what it heard. `control` sends to it, and what it says comes back
+ * through `heard`.
+ */
+function createThere({ control }) {
+  let ids = 0;
+  const waits = new Map(); // id → what's told what the computer says
+  let context;
+
+  const open = () => navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+
+  function send(id, samples) {
+    const bytes = new Uint8Array(samples.buffer, 0, samples.length * 2);
+    control({ t: 'dictate', op: 'sound', id, pcm: btoa(String.fromCharCode(...bytes)) });
+  }
+
+  return {
+    heard(msg) { waits.get(msg.id)?.(msg); },
+
+    /** Resolves once it knows `language`; rejects with why it can't. */
+    prepare(language) {
+      const id = ++ids;
+      return new Promise((ok, no) => {
+        const slow = setTimeout(() => no(new Error('It took too long')), INSTALL_MS);
+        waits.set(id, (msg) => {
+          if (msg.state === 'getting') return;
+          clearTimeout(slow);
+          waits.delete(id);
+          if (msg.state === 'ready') ok(); else no(new Error(msg.msg));
+        });
+        control({ t: 'dictate', op: 'prepare', id, language });
+      });
+    },
+
+    /** Asks for the microphone, so that nobody's asked while they speak. */
+    async allow() {
+      (await open()).getTracks().forEach((t) => t.stop());
+    },
+
+    listen({ language, words, onText, onFail }) {
+      const id = ++ids;
+      let text = '';
+      let over = false; // no more sound goes out
+      let graph;
+      let buffer = new Int16Array(SEND_SAMPLES);
+      let filled = 0;
+      let ended;
+      const end = new Promise((ok) => { ended = ok; });
+
+      const hush = () => {
+        over = true;
+        if (!graph) return;
+        graph.stream.getTracks().forEach((t) => t.stop());
+        graph.node.port.onmessage = null;
+        graph.node.port.postMessage('stop');
+        graph.source.disconnect();
+        graph = undefined;
+        context.suspend().catch(() => {});
+      };
+      const fail = (code) => {
+        const was = over;
+        hush();
+        waits.delete(id);
+        ended();
+        if (!was) onFail(code);
+      };
+      waits.set(id, (msg) => {
+        if (msg.state === 'heard') onText(text = msg.text);
+        else if (msg.state === 'done') {
+          // (By itself: it has listened as long as it does.)
+          hush();
+          waits.delete(id);
+          ended();
+        } else if (msg.state === 'failed') fail('there');
+      });
+      // 48 kHz in fives of milliseconds, as for the microphone; three samples become one.
+      const take = ({ data }) => {
+        if (over) return;
+        const from = new Int16Array(data);
+        for (let i = 0; i + 2 < from.length; i += 3) {
+          buffer[filled++] = Math.round((from[i] + from[i + 1] + from[i + 2]) / 3);
+          if (filled < buffer.length) continue;
+          send(id, buffer);
+          filled = 0;
+        }
+      };
+      control({ t: 'dictate', op: 'start', id, language, words });
+      (async () => {
+        const stream = await open();
+        try {
+          if (over) throw new Error('over');
+          context ??= new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' });
+          await context.resume();
+          await context.audioWorklet.addModule(new URL('mic-worklet.js', import.meta.url));
+          if (over) throw new Error('over');
+        } catch (e) {
+          stream.getTracks().forEach((t) => t.stop());
+          throw e;
+        }
+        const node = new AudioWorkletNode(context, 'glass-mic', { numberOfOutputs: 0 });
+        const source = context.createMediaStreamSource(stream);
+        node.port.onmessage = take;
+        graph = { stream, node, source };
+        source.connect(node);
+      })().catch((e) => {
+        if (over) return;
+        control({ t: 'dictate', op: 'cancel', id });
+        fail(e.name === 'NotAllowedError' ? 'not-allowed' : 'audio-capture');
+      });
+
+      return {
+        async finish() {
+          if (!over) {
+            if (filled) send(id, buffer.subarray(0, filled));
+            hush();
+            control({ t: 'dictate', op: 'finish', id });
+          }
+          await Promise.race([end, new Promise((ok) => setTimeout(ok, PATIENCE_THERE_MS))]);
+          waits.delete(id);
+          return text;
+        },
+        drop() {
+          hush();
+          waits.delete(id);
+          ended();
+          control({ t: 'dictate', op: 'cancel', id });
+          return text;
+        },
+      };
+    },
+  };
+}
+
 function joined(a, b) {
   const [x, y] = [a.trim(), b.trim()];
   return x && y ? x + after([...x].at(-1), y) : x || y;
@@ -116,6 +255,7 @@ const WHY = {
   'service-not-allowed': 'This browser can’t do dictation here.',
   'language-not-supported': 'This browser can’t do dictation in that language.',
   'audio-capture': 'No microphone found.',
+  there: 'The computer couldn’t understand that. Try again.',
 };
 
 /**
@@ -127,13 +267,14 @@ const WHY = {
  * @param onListening (on) => void: the computer's sound is quiet meanwhile, or it's heard too
  */
 export function createDictation({ control, input, toast, log, storage, computer, busy = () => undefined, onListening = () => {}, unwatch = () => {} }) {
-  const settings = { language: '', words: [], fillers: true, enter: false, key: mac ? 'AltRight' : '', keep: false, online: false, used: false, local: '', ...parse(SETTINGS_KEY, {}) };
+  const settings = { language: '', words: [], fillers: true, enter: false, key: mac ? 'AltRight' : '', keep: false, online: false, used: false, local: '', where: '', ...parse(SETTINGS_KEY, {}) };
   const save = () => storage((s) => s.setItem(SETTINGS_KEY, JSON.stringify(settings)));
   let history = settings.keep ? parse(HISTORY_KEY, []) : []; // while the page is open, unless it's to be kept
   const buttons = new Set(); // those that show whether it's on
   const hold = new Hold();
   let online = false; // connected, and may type there
-  let how; // 'local' or 'online': how this language is understood here, once that's known
+  let theyCan = false; // the computer can do the listening
+  let how; // 'local', 'online' or 'there' (the computer does it): how this language is understood here, once that's known
   let setting = false; // finding that out, or asking
   let take; // { place, session, text }: being spoken
   let ending; // let go of, and not written yet
@@ -153,6 +294,11 @@ export function createDictation({ control, input, toast, log, storage, computer,
 
   // ---- How speech is understood here ----
 
+  const there = createThere({ control });
+  const canThere = () => canSend && theyCan;
+  /** Rather the computer than anything here. */
+  const onlyThere = () => canThere() && (settings.where === 'computer' || !Recognition);
+
   /** Finds out how, asking if it's online. Must begin in a press: installing a language needs one. */
   async function setUp({ ask = true } = {}) {
     if (how || setting) return how;
@@ -161,7 +307,7 @@ export function createDictation({ control, input, toast, log, storage, computer,
     let found;
     let note;
     try {
-      if (Recognition.available && 'processLocally' in Recognition.prototype) {
+      if (!onlyThere() && Recognition?.available && 'processLocally' in Recognition.prototype) {
         const options = { langs: [wanted], processLocally: true };
         let state = await Recognition.available(options);
         if (state !== 'available' && state !== 'unavailable' && (ask || settings.local === wanted)) {
@@ -180,9 +326,26 @@ export function createDictation({ control, input, toast, log, storage, computer,
     } catch (e) {
       log('info', `dictation on this device: ${e.message ?? e}`);
     }
+    // The owner's own computer rather than someone's online service.
+    if (!found && canThere() && settings.where !== 'device') {
+      const slow = setTimeout(() => { note ??= toast({ text: `Getting ${nameOf(wanted)} ready on ${computer()}…`, timeout: 0 }); }, 700);
+      try {
+        await there.prepare(wanted);
+        if (ask) await there.allow();
+        found = 'there';
+      } catch (e) {
+        log('info', `dictation on the computer: ${e.message ?? e}`);
+        if (ask && (onlyThere() || e.name === 'NotAllowedError')) {
+          note?.dismiss();
+          say(e.name === 'NotAllowedError' ? WHY['not-allowed'] : `${computer()} can’t do dictation now: ${e.message}`, 'error');
+          ask = false;
+        }
+      }
+      clearTimeout(slow);
+    }
     note?.dismiss();
-    if (!found && settings.online) found = 'online';
-    if (!found && ask && await confirm({
+    if (!found && Recognition && !onlyThere() && settings.online) found = 'online';
+    if (!found && Recognition && ask && await confirm({
       title: 'Use online dictation?',
       description: `This browser turns speech into text online: while you dictate, it can send your voice to ${maker}. Glass sends the computer only the words.`,
       confirmLabel: 'Use it',
@@ -206,7 +369,7 @@ export function createDictation({ control, input, toast, log, storage, computer,
   function ready() {
     if (!online) return false;
     // No question to ask: this browser can only do it one way, and may.
-    if (!how && settings.online && !Recognition.available) how = 'online';
+    if (!how && settings.online && Recognition && !Recognition.available && (!canThere() || settings.where === 'device')) how = 'online';
     return Boolean(how);
   }
   async function makeReady() {
@@ -253,8 +416,8 @@ export function createDictation({ control, input, toast, log, storage, computer,
     take = mine;
     onListening(true);
     try {
-      mine.session = listen({
-        language: language(), local: how === 'local', phrases: how === 'local' ? settings.words : undefined,
+      mine.session = (how === 'there' ? there.listen : listen)({
+        language: language(), local: how === 'local', words: settings.words, phrases: how === 'local' ? settings.words : undefined,
         onText: (text) => { mine.text = text; render(); },
         onFail: (code) => failed(mine, code),
       });
@@ -271,7 +434,7 @@ export function createDictation({ control, input, toast, log, storage, computer,
     log('warn', `dictation: ${code}`);
     mine.failed = WHY[code] ?? 'Dictation didn’t work this time. Try again.';
     // Not there after all: look again next time.
-    if (code === 'service-not-allowed' || code === 'language-not-supported') how = undefined;
+    if (code === 'service-not-allowed' || code === 'language-not-supported' || code === 'there') how = undefined;
     if (take === mine) stop(undefined, mine.failed);
   }
 
@@ -567,6 +730,7 @@ export function createDictation({ control, input, toast, log, storage, computer,
         <p>Hold the microphone, speak, and let go: it’s typed on the computer. Tap it twice to keep it on.</p>
         <div class="fields">
           <label>Language <select name="language"></select></label>
+          <label class="where">Understood by <select name="where"></select></label>
           <label class="key">Key to hold <select name="key"></select></label>
           <label>Remove “um” and “uh” <input type="checkbox" name="fillers"></label>
           <label>Press Return after <input type="checkbox" name="enter"></label>
@@ -587,12 +751,12 @@ export function createDictation({ control, input, toast, log, storage, computer,
     const own = navigator.language;
     $('[name=language]').append(new Option(`This device’s (${nameOf(own)})`, ''), ...LANGUAGES.map((l) => new Option(nameOf(l), l)).sort((a, b) => a.text.localeCompare(b.text)));
     $('[name=key]').append(...KEYS.map(([code, name]) => new Option(name, code)));
-    for (const name of ['language', 'key', 'fillers', 'enter', 'keep', 'online']) {
+    for (const name of ['language', 'where', 'key', 'fillers', 'enter', 'keep', 'online']) {
       const el = $(`[name=${name}]`);
       el.addEventListener('change', () => {
         settings[name] = el.type === 'checkbox' ? el.checked : el.value;
         save();
-        if (name === 'language' || name === 'online') {
+        if (name === 'language' || name === 'online' || name === 'where') {
           how = undefined;
           if (online && settings.used) setUp({ ask: false });
         }
@@ -633,7 +797,9 @@ export function createDictation({ control, input, toast, log, storage, computer,
     });
     return {
       open() {
-        for (const name of ['language', 'key']) $(`[name=${name}]`).value = settings[name];
+        $('[name=where]').replaceChildren(new Option('Automatic', ''), new Option('This device', 'device'), new Option(computer(), 'computer'));
+        $('.where').classList.toggle('hidden', !Recognition || !canThere());
+        for (const name of ['language', 'where', 'key']) $(`[name=${name}]`).value = settings[name];
         for (const name of ['fillers', 'enter', 'keep', 'online']) $(`[name=${name}]`).checked = settings[name];
         $('[name=words]').value = settings.words.join('\n');
         $('.key').classList.toggle('hidden', matchMedia('(hover: none)').matches);
@@ -647,18 +813,23 @@ export function createDictation({ control, input, toast, log, storage, computer,
 
   render();
   return {
-    /** Whether this browser can do it at all (Firefox can't, nor can a page over plain http). */
+    /** Whether this browser can do it at all (a page over plain http can't). */
     supported,
+    /** Whether it can now: Firefox needs a computer that does the listening. */
+    get usable() { return online; },
     icon: MIC,
     attach,
     openSettings() {
       sheet ??= build();
       sheet.open();
     },
-    /** Welcomed by a computer. `can`: whether this viewer may type there. */
-    connected(can) {
+    /** Welcomed by a computer. `can`: whether this viewer may type there; `listens`: it understands speech. */
+    connected(can, listens) {
       era++;
-      online = supported && can;
+      theyCan = Boolean(listens);
+      how = undefined;
+      online = supported && can && Boolean(Recognition || canThere());
+      for (const b of buttons) b.classList.toggle('hidden', !online);
       secret = false;
       tail = undefined;
       // Whoever dictates finds it ready.
@@ -671,6 +842,8 @@ export function createDictation({ control, input, toast, log, storage, computer,
       touched();
       stop('The connection was lost');
     },
+    /** What the computer understood. */
+    heard: (msg) => there.heard(msg),
     /** The computer says whether its keyboard is in a password field. */
     focus(isSecret) {
       secret = Boolean(isSecret);

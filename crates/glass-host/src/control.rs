@@ -109,6 +109,8 @@ pub enum ClientMsg {
     Voice { on: bool },
     /// Start or stop seeing the computer's camera (`ServerMsg::Camera` pictures). Owner only.
     Camera { on: bool },
+    /// This computer understands what the viewer says (`speech`). Owner only.
+    Dictate(crate::speech::ClientDictate),
     /// Install the Mac's microphone driver (BlackHole): its installer opens on the Mac's
     /// screen. Owner only.
     MicInstall,
@@ -319,6 +321,8 @@ pub enum ServerMsg {
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         ended: bool,
     },
+    /// What was understood of the viewer's voice (`ClientMsg::Dictate`).
+    Dictation(crate::speech::Dictation),
     /// The answer to asking for a second display: `on` if it's up and showing.
     Extended { on: bool },
     /// Something worth a (non-error) toast.
@@ -558,6 +562,8 @@ pub struct Features {
     pub resume: bool,
     /// Talking with the person at the computer (`voice`): owners, where it's supported.
     pub voice: bool,
+    /// It can understand a viewer's dictation itself (`Dictate`): owners, where it's supported.
+    pub dictate: bool,
     /// Seeing the computer's camera (`camera`): owners, where it's supported.
     pub camera: bool,
     /// The owner can have a passkey unlock this Mac (`UnlockSetup`).

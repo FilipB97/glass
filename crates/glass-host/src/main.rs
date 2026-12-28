@@ -77,6 +77,7 @@ mod screens;
 mod server;
 mod setup;
 mod soft_encode;
+mod speech;
 // (It reads its CPU time with getrusage.)
 #[cfg(all(test, unix))]
 mod perf_bench;
