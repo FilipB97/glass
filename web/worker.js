@@ -6,6 +6,7 @@ import {
 } from './proto.js';
 import { VideoStream, probeCodecs, probeDecoders, setDecoderStep } from './video-stream.js';
 import { RtcTransport } from './rtc-transport.js';
+import { WsTransport } from './ws-transport.js';
 import { LosslessParts } from './lossless-parts.js';
 import { BenchProbe } from './bench.js';
 
@@ -36,6 +37,9 @@ const SOUND_WAIT_MS = 6000;
 // rtc.js bounds its own signalling and connecting, at about 50 s in all.
 const CONNECT_TIMEOUT_MS = 20_000;
 const REMOTE_CONNECT_TIMEOUT_MS = 60_000;
+// WebTransport opens in a round trip or two. One that fails, or takes longer than this, is
+// most likely Safari on an iPhone (see ws-transport.js): then it's a WebSocket's turn.
+const WEBSOCKET_AFTER_MS = 1000;
 
 const log = (level, msg, data) => self.postMessage({ type: 'log', level, msg, data });
 self.addEventListener('unhandledrejection', (e) =>
@@ -50,6 +54,7 @@ const encoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 
 let url;
+let wsUrl; // the way in when WebTransport doesn't open; only the page's own host has one
 let certHash;
 let token;
 let device; // e.g. "Safari on iPad", shown on the host
@@ -162,7 +167,7 @@ self.onmessage = async ({ data }) => {
   if (data.type === 'preconnect') {
     preconnect(data);
   } else if (data.type === 'init') {
-    ({ url, certHash, token, link, pass, grant, rtcPort, device } = data);
+    ({ url, wsUrl, certHash, token, link, pass, grant, rtcPort, device } = data);
     localCursor = Boolean(data.localCursor);
     wideColor = Boolean(data.wideColor);
     setDecoderStep(data.decoderStep ?? 0);
@@ -214,7 +219,7 @@ self.onmessage = async ({ data }) => {
   } else if (data.type === 'sendClipboard') {
     sendClipboard(data.clip).catch((e) => log('error', `send clipboard failed: ${e.message ?? e}`));
   } else if (data.type === 'switchHost') {
-    url = data.url;
+    ({ url, wsUrl } = data);
     refused = undefined;
     // End the session or attempt in progress (it may still be on its way to the old host);
     // the reconnect loop picks up the new URL immediately.
@@ -352,7 +357,15 @@ async function connect() {
   aborted = false;
   attemptAt = performance.now();
   transport = rtcPort ? new RtcTransport(rtcPort) : ahead ?? new WebTransport(url, pinned(certHash));
-  if (ahead) {
+  if (wsUrl) {
+    const opened = await Promise.race([transport.ready.then(() => true, () => false), new Promise((r) => setTimeout(r, WEBSOCKET_AFTER_MS, false))]);
+    if (aborted) throw new Error('attempt ended');
+    if (!opened) {
+      log('info', 'connecting over WebSocket');
+      try { transport.close(); } catch {}
+      transport = new WsTransport(wsUrl);
+    }
+  } else if (ahead) {
     // It may have failed for a reason of its own: then this is the first real attempt.
     const ok = await ahead.ready.then(() => true, () => false);
     if (aborted) throw new Error('attempt ended');

@@ -902,6 +902,8 @@ function armMachineTimeout() {
 }
 // A machine is "host" (default port) or "host:port".
 const wtUrl = (machine) => wtUrlOf(machine, config.wtPort);
+// Where this page's own host takes a WebSocket when WebTransport doesn't open.
+const wsUrl = (machine) => (machine === homeHost && !remoteKey ? `${location.origin.replace(/^http/, 'ws')}/ws` : undefined);
 const machineId = (m) => (m.wt_port && m.wt_port !== config.wtPort ? `${m.dns}:${m.wt_port}` : m.dns);
 
 // Remote access: the WebRTC connection lives here (the main thread) and is relayed to the
@@ -939,6 +941,7 @@ if (remoteKey) {
 worker.postMessage({
   type: 'init',
   url: wtUrl(currentHost),
+  wsUrl: wsUrl(currentHost),
   certHash: config.certHash,
   token,
   link,
@@ -1696,7 +1699,7 @@ function switchMachine(host, name = host) {
   displays = [];
   showStatus('connecting', `Connecting to ${name}`);
   armMachineTimeout();
-  worker.postMessage({ type: 'switchHost', url: wtUrl(host) });
+  worker.postMessage({ type: 'switchHost', url: wtUrl(host), wsUrl: wsUrl(host) });
   log('info', 'switch machine', { host });
   ui.toast({ text: `Connecting to ${name}…`, timeout: 2500 });
 }

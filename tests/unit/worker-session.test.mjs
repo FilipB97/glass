@@ -84,10 +84,26 @@ class FakeTransport {
 }
 globalThis.WebTransport = FakeTransport;
 
+/** The socket of the way around a WebTransport that doesn't open (web/ws-transport.js). */
+class FakeSocket {
+  static made = [];
+  constructor(url) {
+    this.url = url;
+    this.sent = [];
+    this.bufferedAmount = 0;
+    this.isClosed = false;
+    FakeSocket.made.push(this);
+  }
+  send(bytes) { this.sent.push(decoder.decode(bytes)); }
+  close() { this.isClosed = true; }
+}
+globalThis.WebSocket = FakeSocket;
+
 let imports = 0;
 /** A fresh worker, started on host A. Call `leave` at the end: it parks its reconnect loop. */
-async function startWorker() {
+async function startWorker({ wsUrl } = {}) {
   FakeTransport.made = [];
+  FakeSocket.made = [];
   skew = 0;
   const posted = [];
   const intervals = [];
@@ -96,7 +112,7 @@ async function startWorker() {
   globalThis.self = fakeSelf;
   await import(`../../web/worker.js?instance=${++imports}`);
   const send = (data) => fakeSelf.onmessage({ data });
-  send({ type: 'init', url: 'https://a/', token: 'tok' });
+  send({ type: 'init', url: 'https://a/', wsUrl, token: 'tok' });
   await until(() => FakeTransport.made.length === 1, 'first attempt');
   return {
     send,
@@ -105,6 +121,7 @@ async function startWorker() {
     tick: () => intervals.find((i) => i.ms === 1000).fn(),
     repairTick: () => intervals.find((i) => i.ms === 20).fn(),
     transports: FakeTransport.made,
+    sockets: FakeSocket.made,
     leave: () => send({ type: 'leave' }),
   };
 }
@@ -382,5 +399,59 @@ test('a link that dropped out gets time to send lost input again', async () => {
   assert.equal(a.uni.length, 1);
   await pongs(a, 1, { streams: 1, events: 0 });
   await until(() => a.uni.length === 2, 'new input stream');
+  w.leave();
+});
+
+test('a WebTransport that doesn\'t open in a second is left for a WebSocket', async () => {
+  const w = await startWorker({ wsUrl: 'wss://a/ws' });
+  const [a] = w.transports;
+  await pause(500);
+  assert.equal(w.sockets.length, 0, 'not before it has had its chance');
+  await pause(700);
+  assert.equal(a.isClosed, true);
+  assert.equal(w.sockets.length, 1);
+  assert.equal(w.sockets[0].url, 'wss://a/ws');
+  w.sockets[0].onopen();
+  await until(() => w.sockets[0].sent.some((m) => m.includes('"hello"')), 'hello over the socket');
+  assert.equal(w.transports.length, 1);
+  w.leave();
+  assert.equal(w.sockets[0].isClosed, true);
+});
+
+test('one that fails outright is left at once', async () => {
+  const w = await startWorker({ wsUrl: 'wss://a/ws' });
+  w.transports[0].close();
+  await until(() => w.sockets.length === 1, 'socket');
+  w.leave();
+});
+
+test('a WebTransport that opens in time is used, and no socket is made', async () => {
+  const w = await startWorker({ wsUrl: 'wss://a/ws' });
+  const [a] = w.transports;
+  a.open();
+  await hello(a);
+  await pause(1200);
+  assert.equal(w.sockets.length, 0);
+  assert.equal(a.isClosed, false);
+  w.leave();
+});
+
+test('when neither opens, the attempt fails and the next one starts over', async () => {
+  const w = await startWorker({ wsUrl: 'wss://a/ws' });
+  w.transports[0].close();
+  await until(() => w.sockets.length === 1, 'socket');
+  w.sockets[0].onclose({});
+  await until(() => w.statuses().some((s) => s.startsWith('connection failed')), 'failure reported');
+  await until(() => w.transports.length === 2, 'next attempt');
+  w.leave();
+});
+
+test('another computer isn\'t reached through this one\'s socket', async () => {
+  const w = await startWorker({ wsUrl: 'wss://a/ws' });
+  w.send({ type: 'switchHost', url: 'https://b/' });
+  await until(() => w.transports.length === 2, 'attempt at the new host');
+  w.transports[1].close();
+  await until(() => w.transports.length === 3, 'retry');
+  assert.equal(w.sockets.length, 0);
   w.leave();
 });
