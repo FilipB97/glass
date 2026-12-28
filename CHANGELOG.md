@@ -11,6 +11,7 @@ What changed in each release of Glass. `glass update` (or the Glass app) install
 
 ### Viewer
 
+- **Machines shows your computers, not lists of them.** Each is drawn as itself with its screen as it is now, how busy it is, and one click to open it. A computer you can reach several ways is there once.
 - **⌃↑ opens Mission Control on a Mac you're connected to, and ⌃← and ⌃→ change spaces.** So do Glass's own Mission Control button and three fingers on the iPhone app. macOS had been ignoring them. (Update Glass on that Mac.)
 - **When your mouse and keyboard stop getting through, they come back in about a second instead of two or more.** On a slow, congested connection, Glass also no longer mistakes late input for stuck input and reconnects. Thanks to @limchang for [testing it](https://github.com/Ntarasiuk/glass/issues/355).
 

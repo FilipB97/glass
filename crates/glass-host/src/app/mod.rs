@@ -7,8 +7,10 @@
 
 mod actions;
 mod agents;
+mod art;
 #[cfg_attr(windows, path = "shortcut.rs")]
 mod bundle;
+mod computers;
 mod data;
 mod history;
 mod home;
@@ -426,18 +428,6 @@ impl Store {
         .detach();
     }
 
-    /// The computers opened before that aren't listed anywhere else right now (heard on
-    /// this network, or on the tailnet), each with the address it answers at from here.
-    pub fn saved_elsewhere(&self) -> Vec<(crate::viewer::saved::Computer, Option<std::net::IpAddr>)> {
-        let heard = self.heard();
-        let on_tailnet = |url: &str| self.machines.iter().any(|m| m.online && (url == format!("https://{}", m.dns) || url.starts_with(&format!("https://{}:", m.dns))));
-        self.saved
-            .iter()
-            .filter(|c| !heard.contains(&c.id) && !on_tailnet(&c.url))
-            .map(|c| (c.clone(), self.reach.get(&c.id).copied()))
-            .collect()
-    }
-
     /// What the website answered: its list, signed out (`None`), or nothing new (unreachable).
     fn set_account(&mut self, list: anyhow::Result<Option<Vec<crate::account::Computer>>>, cx: &mut Context<Self>) {
         if let Ok(list) = list
@@ -446,18 +436,6 @@ impl Store {
             self.account = list;
             cx.notify();
         }
-    }
-
-    /// The account's other computers: not this one, and not one heard on this network or
-    /// answering at an address it had before (that's listed there, and reached directly).
-    pub fn account_others(&self) -> Vec<crate::account::Computer> {
-        let nearby: Vec<String> = self.nearby.iter().map(|f| f.id.clone()).chain(self.reach.keys().cloned()).collect();
-        self.account
-            .iter()
-            .flatten()
-            .filter(|c| Some(&c.key) != self.own_key.as_ref() && !nearby.contains(&crate::nearby::id_for(&c.key)))
-            .cloned()
-            .collect()
     }
 
     /// Whether this computer is on the account this app is signed in to (`None`: signed out).
@@ -670,6 +648,8 @@ pub struct GlassApp {
     /// A Glass link to open in the viewer (Machines).
     #[cfg(any(target_os = "macos", windows))]
     open_link: Entity<InputState>,
+    /// What the computers on Machines last showed, by their id there.
+    looks: HashMap<String, machines::Look>,
     /// First-run setup, shown instead of the pages.
     setup: Option<setup::Setup>,
     /// Finished or skipped in this window, in case that couldn't be saved.
@@ -732,7 +712,8 @@ impl GlassApp {
             #[cfg(any(target_os = "macos", windows))]
             showing: None,
             #[cfg(any(target_os = "macos", windows))]
-            open_link: input("A link, or an address like 192.168.1.20", window, cx),
+            open_link: input("Link or address", window, cx),
+            looks: HashMap::new(),
             setup: None,
             setup_dismissed: false,
             chat,
@@ -756,6 +737,16 @@ impl GlassApp {
             _subs: subs,
         };
         this.make_fields(window, cx);
+        #[cfg(any(target_os = "macos", windows))]
+        {
+            let field = this.open_link.clone();
+            this._subs.push(cx.subscribe_in(&field, window, |this, _, ev: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { .. } = ev {
+                    this.open_typed(window, cx);
+                }
+            }));
+        }
+        Self::keep_looking(cx);
         // For screenshots and tests: start on a page, or in setup.
         match std::env::var("GLASS_APP_PAGE").as_deref() {
             Ok(name) if name.starts_with("setup") => {

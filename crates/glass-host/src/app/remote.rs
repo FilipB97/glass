@@ -2258,36 +2258,23 @@ impl RemoteView {
             }
         };
         let open: Vec<SheetRow> = self.others.iter().map(|(name, t)| SheetRow::new(name.clone(), "Open in this window", Trail::None, go(t.clone()))).collect();
-        // Listed once: as open.
-        let opened = |dns: &str| self.others.iter().any(|(_, t)| t.dns == dns);
-        let target = |name: &str, dns: &str, at| Target { name: name.into(), dns: dns.into(), is_self: false, token: None, link: None, remote: None, typed: None, at };
         let mut found = Vec::new();
-        for m in store.machines.iter().filter(|m| !m.is_self && !opened(&m.dns)) {
-            let current = m.dns == here;
-            if m.online || current {
-                found.push(SheetRow::new(m.name.clone(), if current { "Connected" } else { m.os.as_str() }.to_string(), Trail::Check(current), go(target(&m.name, &m.dns, None))));
-            } else if m.wakeable {
-                let dns = m.dns.clone();
-                found.push(SheetRow::new(m.name.clone(), "Offline · wake", Trail::None, move |_, window, cx| {
+        // Each once, and not the ones listed as open.
+        for c in store.computers().into_iter().filter(|c| !self.others.iter().any(|(_, t)| c.known_as.contains(&t.dns))) {
+            let current = c.known_as.contains(&here);
+            if let Some(way) = c.ways.first().cloned() {
+                let place = if current { "Connected" } else { c.place.label() };
+                found.push(SheetRow::new(c.name, place, Trail::Check(current), move |v, _, cx| {
+                    v.sheet = None;
+                    if !current {
+                        cx.emit(Go(way.clone()));
+                    }
+                }));
+            } else if let Some(dns) = c.wake {
+                found.push(SheetRow::new(c.name, "Offline · wake", Trail::None, move |_, window, cx| {
                     let dns = dns.clone();
                     super::act(window, cx, move || super::actions::wake(&dns));
                 }));
-            }
-        }
-        for f in store.nearby_only().into_iter().filter(|f| !opened(&f.url)) {
-            found.push(SheetRow::new(f.name.clone(), if f.url == here { "Connected" } else { "On this network" }, Trail::Check(f.url == here), go(target(&f.name, &f.url, Some(f.at)))));
-        }
-        for (c, at) in store.saved_elsewhere() {
-            if let Some(at) = at.filter(|_| !opened(&c.url)) {
-                found.push(SheetRow::new(c.name.clone(), if c.url == here { "Connected" } else { "Opened before" }, Trail::Check(c.url == here), go(target(&c.name, &c.url, Some(at)))));
-            }
-        }
-        let base = crate::remote::base().trim_end_matches('/').to_string();
-        for c in store.account_others().into_iter().filter(|c| c.online) {
-            if let Some(mut t) = Target::from_url(&format!("{base}/app/#r={}", c.key)).filter(|t| !opened(&t.dns)) {
-                t.name = c.name.clone();
-                let current = t.dns == here;
-                found.push(SheetRow::new(c.name.clone(), if current { "Connected" } else { "On your account" }, Trail::Check(current), go(t)));
             }
         }
         if open.is_empty() && found.is_empty() {
