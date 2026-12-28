@@ -169,7 +169,9 @@ test.describe('talking with the person at the computer', () => {
       };
       const connect = AudioNode.prototype.connect;
       AudioNode.prototype.connect = function (to, ...rest) {
-        if (this instanceof AudioWorkletNode) window.__soundTo = to.constructor.name;
+        // What plays it, past the volume (quiet while dictating).
+        if (this instanceof AudioWorkletNode) window.__volume = to;
+        if (this === window.__volume) window.__soundTo = to.constructor.name;
         return connect.call(this, to, ...rest);
       };
     });
