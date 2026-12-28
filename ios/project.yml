@@ -1,0 +1,129 @@
+# `xcodegen` makes Glass.xcodeproj from this.
+name: Glass
+options:
+  bundleIdPrefix: dev.glassdesk
+  deploymentTarget: { iOS: "26.0" }
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
+    SWIFT_APPROACHABLE_CONCURRENCY: YES
+    # Yours, for your own build: `xcodegen` with GLASS_TEAM set.
+    DEVELOPMENT_TEAM: ${GLASS_TEAM}
+    CODE_SIGN_STYLE: Automatic
+    MARKETING_VERSION: "0.27.3"
+    CURRENT_PROJECT_VERSION: "1"
+    GLASS_BASE: https://glassdesk.dev
+    # The Rust half is built for one processor type at a time.
+    "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
+configs: { Debug: debug, Release: release }
+targets:
+  Glass:
+    type: application
+    platform: iOS
+    sources:
+      - Glass
+      # The terminal's screen, as the website has it.
+      - { path: ../web/vendor/xterm.mjs, buildPhase: resources, group: Glass/Tools/Terminal }
+      - { path: ../web/vendor/xterm.css, buildPhase: resources, group: Glass/Tools/Terminal }
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.glassdesk.app
+        INFOPLIST_FILE: Glass/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Glass/Glass.entitlements
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: Accent
+        ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS: YES
+        SWIFT_OBJC_BRIDGING_HEADER: Glass/Native/glass.h
+        LIBRARY_SEARCH_PATHS: ["$(BUILT_PRODUCTS_DIR)"]
+        OTHER_LDFLAGS: ["-lglass_ios", "-lc++", "-lresolv"]
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+    dependencies:
+      - { target: GlassNotifications }
+      - { sdk: VideoToolbox.framework }
+      - { sdk: CoreMedia.framework }
+      - { sdk: CoreVideo.framework }
+      - { sdk: AudioToolbox.framework }
+      - { sdk: AVFAudio.framework }
+      - { sdk: Security.framework }
+      - { sdk: SystemConfiguration.framework }
+      - { target: GlassWidgets }
+      - { target: GlassShare }
+    preBuildScripts:
+      - name: Rust
+        script: '"$SRCROOT/build-rust.sh"'
+        basedOnDependencyAnalysis: false
+        outputFiles: ["$(BUILT_PRODUCTS_DIR)/libglass_ios.a"]
+  # Opens notifications before they're shown.
+  GlassNotifications:
+    type: app-extension
+    platform: iOS
+    sources: [GlassNotifications, Glass/Tools/Notifications/Shared]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.glassdesk.app.notifications
+        INFOPLIST_FILE: GlassNotifications/Info.plist
+        CODE_SIGN_ENTITLEMENTS: GlassNotifications/GlassNotifications.entitlements
+        TARGETED_DEVICE_FAMILY: "1,2"
+        APPLICATION_EXTENSION_API_ONLY: YES
+  # Widgets and the control. Its shared folder is the app group in Outside/Shared.swift.
+  GlassWidgets:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: GlassWidgets
+      - path: Glass/Outside/Shared.swift
+      - path: Glass/Assets.xcassets
+      - path: Glass/Outside/OpenComputer.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.glassdesk.app.widgets
+        INFOPLIST_FILE: GlassWidgets/Info.plist
+        CODE_SIGN_ENTITLEMENTS: GlassWidgets/GlassWidgets.entitlements
+        TARGETED_DEVICE_FAMILY: "1,2"
+        APPLICATION_EXTENSION_API_ONLY: YES
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: Accent
+        ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS: YES
+  GlassShare:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: GlassShare
+      - path: Glass/Outside/Shared.swift
+      - path: Glass/Outside/Part.swift
+      - path: Glass/Assets.xcassets
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.glassdesk.app.share
+        INFOPLIST_FILE: GlassShare/Info.plist
+        CODE_SIGN_ENTITLEMENTS: GlassShare/GlassShare.entitlements
+        TARGETED_DEVICE_FAMILY: "1,2"
+        APPLICATION_EXTENSION_API_ONLY: YES
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: Accent
+        ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS: YES
+  GlassTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [GlassTests]
+    dependencies: [{ target: Glass }]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.glassdesk.app.tests
+        GENERATE_INFOPLIST_FILE: YES
+  GlassUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [GlassUITests]
+    dependencies: [{ target: Glass }]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.glassdesk.app.uitests
+        SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated
+        SWIFT_VERSION: "5.0"
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  Glass:
+    build: { targets: { Glass: all, GlassTests: [test], GlassUITests: [test] } }
+    test: { targets: [GlassTests, GlassUITests] }
