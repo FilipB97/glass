@@ -1833,6 +1833,11 @@ async fn run_host(args: Args) -> Result<()> {
         });
     }
     info!("open {url}#t={token}");
+    // The first session needs to know, and finding out takes a couple of seconds.
+    #[cfg(target_os = "macos")]
+    if !testmode::enabled() {
+        std::thread::spawn(|| (platform::encode::supports_hevc(), platform::encode::supports_rext()));
+    }
     server::run(
         shared,
         paths.web_dir,
