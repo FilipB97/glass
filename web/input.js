@@ -1,6 +1,6 @@
 // Pointer, touch, keyboard and clipboard input → remote input events.
 
-import { Input, penFields, textEvents } from './proto.js';
+import { Gesture, Input, Phase, gestureFields, penFields, textEvents } from './proto.js';
 import { MAC_KEYCODES, NAV_KEYS, charToKey, physicalCode, KVK_SHIFT } from './keymap.js';
 import { log } from './log.js';
 import { pastedFiles } from './clip-image.js';
@@ -19,6 +19,16 @@ const TRACKPAD_ACCEL_MAX = 2.2;
 // A single touch waits this long before pressing, so a second finger can turn
 // the gesture into a scroll without a stray click.
 const TOUCH_PRESS_DELAY_MS = 120;
+// Three fingers this far, together, are a swipe.
+const SWIPE_PX = 44;
+// Two fingers turned this far (degrees) are rotating.
+const ROTATE_MIN_DEG = 12;
+// Two fingers let go of while scrolling this fast (px/s) roll on, until slower than the second.
+const ROLL_FROM = 120;
+const ROLL_TO = 12;
+const ROLL_KEEPS = 0.998; // of its speed, each ms
+// A pinch on this computer's own trackpad comes as wheel events: over after this long without.
+const PINCH_IDLE_MS = 150;
 const CLIPBOARD_WAIT_MS = 1500;
 /** How far inside a picture's far edges the trackpad cursor stops, in CSS pixels. */
 const EDGE = 0.01;
@@ -124,10 +134,14 @@ export function attachInput({
   // so content moves as far as the fingers did whatever size it's shown at. One send a frame.
   const pointsWidths = []; // stream -> width in desktop points
   const scrolls = scrollBatcher((a, b) => sendNow(Input.SCROLL, { a, b }));
+  let reverse = false;
   function scrollBy(dx, dy, canvas) {
-    const k = canvas ? pointsPerPx(pointsWidths[streamOf(canvas)] ?? videoSizes[streamOf(canvas)]?.width, contentRect(canvas)?.width) : 1;
+    const k = (reverse ? -1 : 1) * (canvas ? pointsPerPx(pointsWidths[streamOf(canvas)] ?? videoSizes[streamOf(canvas)]?.width, contentRect(canvas)?.width) : 1);
     scrolls.add(dx * k, dy * k);
   }
+  // The computer takes a trackpad's gestures as they are (a Mac's, `gestures` in its features).
+  let gestures = false;
+  const sendGesture = (kind, phase, value) => { if (gestures) send(Input.GESTURE, gestureFields(kind, phase, value)); };
   // Moves don't wait for a pending scroll; clicks and keys go after it.
   const UNBATCHED = new Set([Input.MOVE, Input.MOVE_BY, Input.PEN]);
   const send = (kind, fields) => {
@@ -273,8 +287,60 @@ export function attachInput({
     }, true);
   }
   screens.addEventListener('contextmenu', (e) => e.preventDefault());
+  // Pinching this computer's own trackpad: a wheel with a Ctrl nobody holds (Chrome, Edge,
+  // Firefox), or gesture events (Safari), which have turning too.
+  let ctrlDown = false;
+  for (const type of ['keydown', 'keyup']) window.addEventListener(type, (e) => { if (e.key === 'Control') ctrlDown = type === 'keydown'; }, true);
+  window.addEventListener('blur', () => { ctrlDown = false; });
+  let pinchTimer;
+  function endPinch() {
+    if (!pinchTimer) return;
+    clearTimeout(pinchTimer);
+    pinchTimer = undefined;
+    sendGesture(Gesture.ZOOM, Phase.ENDED);
+  }
+  function pinchWheel(dy) {
+    if (!pinchTimer) sendGesture(Gesture.ZOOM, Phase.BEGAN);
+    clearTimeout(pinchTimer);
+    pinchTimer = setTimeout(endPinch, PINCH_IDLE_MS);
+    sendGesture(Gesture.ZOOM, Phase.CHANGED, Math.exp(-dy / 100) - 1);
+  }
+  let turning; // { scale, rotation, kind }: Safari's gesture so far
+  screens.addEventListener('gesturestart', (e) => {
+    e.preventDefault();
+    if (!gestures || touches.size) return;
+    sendMove(e.clientX, e.clientY, canvasOf(e));
+    turning = { scale: 1, rotation: 0 };
+  });
+  screens.addEventListener('gesturechange', (e) => {
+    e.preventDefault();
+    if (!turning) return;
+    // One or the other, as macOS decides: whichever comes first.
+    if (turning.kind === undefined) {
+      if (Math.abs(e.rotation) > ROTATE_MIN_DEG / 2) turning.kind = Gesture.ROTATE;
+      else if (Math.abs(e.scale - 1) > 0.02) turning.kind = Gesture.ZOOM;
+      else return;
+      sendGesture(turning.kind, Phase.BEGAN);
+    }
+    // The page's degrees go clockwise.
+    sendGesture(turning.kind, Phase.CHANGED, turning.kind === Gesture.ZOOM ? e.scale / turning.scale - 1 : turning.rotation - e.rotation);
+    turning.scale = e.scale;
+    turning.rotation = e.rotation;
+  });
+  screens.addEventListener('gestureend', (e) => {
+    e.preventDefault();
+    if (turning?.kind !== undefined) sendGesture(turning.kind, Phase.ENDED);
+    turning = undefined;
+  });
   screens.addEventListener('wheel', (e) => {
     const canvas = canvasOf(e);
+    stopRolling();
+    if (gestures && e.ctrlKey && !ctrlDown) {
+      e.preventDefault();
+      if (!pinchTimer) sendMove(e.clientX, e.clientY, canvas);
+      pinchWheel(wheelPixels(e).dy);
+      return;
+    }
     // Point at the screen being scrolled first, so the scroll lands on that display.
     sendMove(e.clientX, e.clientY, canvas);
     const { dx, dy } = wheelPixels(e);
@@ -283,7 +349,7 @@ export function attachInput({
   }, { passive: false });
 
   // ---- Touch: tap = click, drag = drag, long-press = right-click, two fingers = scroll,
-  // three = move the zoomed view ----
+  // three = move the zoomed view, or swipe between spaces and windows when it isn't ----
 
   const touches = new Map(); // pointerId -> { x, y }
   let gesture; // { startX, startY, pressed, scrolling, done, pressTimer, longTimer }
@@ -333,7 +399,33 @@ export function attachInput({
       // Decided on first movement: 'zoom' (a pinch), 'scroll' the remote, or 'pan' the view.
       gesture.mode = undefined;
       gesture.start = { c: centroid(), spread: spread(), zoom: { ...zoom } };
+      if (touches.size > 2 && zoom.s <= 1) gesture.mode = 'swipe';
     }
+  }
+
+  /** Three fingers went one way, together: what they do on a Mac's trackpad, or the like. */
+  function swipe(dx, dy) {
+    const way = Math.abs(dx) > Math.abs(dy) ? (dx < 0 ? 'left' : 'right') : dy < 0 ? 'up' : 'down';
+    // Left brings in what's to the right, as if it were pushed along.
+    const keys = (macHost
+      ? { up: ['ControlLeft', 'ArrowUp'], down: ['ControlLeft', 'ArrowDown'], left: ['ControlLeft', 'ArrowRight'], right: ['ControlLeft', 'ArrowLeft'] }
+      : windowsHost
+        ? { up: ['MetaLeft', 'Tab'], down: ['MetaLeft', 'KeyD'], left: ['ControlLeft', 'MetaLeft', 'ArrowRight'], right: ['ControlLeft', 'MetaLeft', 'ArrowLeft'] }
+        : { up: ['MetaLeft'], down: ['MetaLeft'], left: ['MetaLeft', 'PageDown'], right: ['MetaLeft', 'PageUp'] })[way];
+    sendCombo(keys.map((k) => MAC_KEYCODES[k]));
+  }
+  /** Swipes once it's clear which way the fingers went from `from`: true when it has. */
+  function swiped(from) {
+    const c = centroid();
+    const dx = c.x - from.x;
+    const dy = c.y - from.y;
+    if (Math.max(Math.abs(dx), Math.abs(dy)) <= SWIPE_PX) return false;
+    swipe(dx, dy);
+    return true;
+  }
+  function sendCombo(keycodes) {
+    for (const keycode of keycodes) send(Input.KEY_DOWN, { keycode });
+    for (const keycode of [...keycodes].reverse()) send(Input.KEY_UP, { keycode });
   }
 
   // ---- Local zoom (pinch): scales the remote screens on this device only ----
@@ -472,7 +564,7 @@ export function attachInput({
     if (trackpad && e.pointerType === 'touch') return tpMove(e);
     if (e.pointerType !== 'touch' || !touches.has(e.pointerId) || !gesture) return;
     if (gesture.scrolling && touches.size >= 2) {
-      decideMode(gesture, gesture.start, e);
+      if (gesture.mode !== 'swipe') decideMode(gesture, gesture.start, e);
       if (gesture.mode && touches.size > 2 && zoom.s > 1) gesture.mode = 'pan';
     }
     touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -483,6 +575,8 @@ export function attachInput({
         zoomTo(start.zoom.s * (spread() / (start.spread || 1)), c, start);
       } else if (gesture.mode === 'pan') {
         zoomTo(zoom.s, c, { c: gesture.last, zoom: { ...zoom } });
+      } else if (gesture.mode === 'swipe') {
+        if (!gesture.done && touches.size > 2 && swiped(start.c)) gesture.done = true;
       } else if (gesture.mode === 'scroll') {
         // Natural scrolling: content follows the fingers.
         scrollBy(gesture.last.x - c.x, gesture.last.y - c.y, gesture.canvas);
@@ -524,7 +618,10 @@ export function attachInput({
   //
   // One finger moves the cursor (relative, with acceleration); tap clicks; double-tap and
   // hold, or a long press, drags; two-finger tap right-clicks; two fingers scroll or pinch
-  // to zoom, and a zoomed view follows the cursor. The cursor is drawn here at once (the
+  // to zoom, and a zoomed view follows the cursor. Three fingers swipe between spaces and
+  // windows. As only a trackpad (keyboard and mouse mode) there's no view here to zoom, so a Mac
+  // gets the rest of what its own trackpad does: pinches, turns, two fingers tapped twice, three
+  // tapped, four pinched. The cursor is drawn here at once (the
   // video's own follows a moment later), so moving it never feels behind.
 
   let trackpad = false;
@@ -533,6 +630,81 @@ export function attachInput({
   let tp; // the gesture in progress
   let lastTap; // { t, x, y }: a second tap soon after, held, drags
   let cursorFrame;
+  let beside = false; // only a trackpad: the picture isn't shown here
+  const whole = () => gestures && beside;
+  let rightClick; // held back, in case two fingers tap again
+  let roll; // the scroll that goes on after the fingers left: { vx, vy, canvas, t, frame }
+
+  /** Slows down as everything that scrolls on a phone does. */
+  function startRolling(vx, vy, canvas) {
+    if (Math.hypot(vx, vy) < ROLL_FROM) return;
+    // Along the way it was going, not a little aside too.
+    if (Math.abs(vy) > Math.abs(vx) * 2) vx = 0;
+    else if (Math.abs(vx) > Math.abs(vy) * 2) vy = 0;
+    sendGesture(Gesture.MOMENTUM, Phase.BEGAN);
+    roll = { vx, vy, canvas, t: performance.now() };
+    const step = () => {
+      const now = performance.now();
+      const dt = now - roll.t;
+      roll.t = now;
+      scrollBy((roll.vx * dt) / 1000, (roll.vy * dt) / 1000, canvas);
+      const keeps = ROLL_KEEPS ** dt;
+      roll.vx *= keeps;
+      roll.vy *= keeps;
+      if (Math.hypot(roll.vx, roll.vy) < ROLL_TO) stopRolling();
+      else roll.frame = requestAnimationFrame(step);
+    };
+    roll.frame = requestAnimationFrame(step);
+  }
+  function stopRolling() {
+    if (!roll) return;
+    cancelAnimationFrame(roll.frame);
+    roll = undefined;
+    sendGesture(Gesture.MOMENTUM, Phase.ENDED);
+  }
+
+  const turnOf = () => {
+    const [a, b] = [...touches.values()];
+    return (Math.atan2(b.y - a.y, b.x - a.x) * 180) / Math.PI;
+  };
+  const degrees = (from, to) => ((((to - from) % 360) + 540) % 360) - 180;
+  /** How far the fingers are from their middle. */
+  function reach() {
+    const c = centroid();
+    let sum = 0;
+    for (const t of touches.values()) sum += Math.hypot(t.x - c.x, t.y - c.y);
+    return sum / touches.size;
+  }
+  /** Two or more fingers start from here: also when one more, or one less, is down. */
+  function tpFingers(mode) {
+    tp.two = { c: centroid(), spread: spread(), zoom: { ...zoom }, last: centroid(), lastT: performance.now(), vx: 0, vy: 0, angle: turnOf(), reach: reach(), mode };
+  }
+  /** What two fingers began on the computer ends there. */
+  function tpFinish() {
+    const mode = tp?.two?.mode;
+    if (mode === 'scroll') sendGesture(Gesture.SCROLL, Phase.ENDED);
+    else if (mode === 'magnify') sendGesture(Gesture.ZOOM, Phase.ENDED);
+    else if (mode === 'rotate') sendGesture(Gesture.ROTATE, Phase.ENDED);
+  }
+  /** Whether two fingers pinch, turn or scroll; what that is on the computer begins there. */
+  function tpDecide(two, e) {
+    const turned = degrees(two.angle, turnOf());
+    if (whole() && Math.abs(turned) > ROTATE_MIN_DEG) {
+      const c = centroid();
+      const arc = (Math.abs(turned) * Math.PI * two.spread) / 360;
+      if (arc > Math.hypot(c.x - two.c.x, c.y - two.c.y) && arc > Math.abs(spread() - two.spread)) two.mode = 'rotate';
+    }
+    if (!two.mode) decideMode(two, two, e);
+    if (!two.mode) return;
+    if (two.mode === 'zoom' && whole()) two.mode = 'magnify';
+    if (two.mode === 'zoom') return;
+    // It happens to what's under the pointer, and the computer's own may be elsewhere.
+    sendCursor();
+    if (two.mode === 'scroll') return sendGesture(Gesture.SCROLL, Phase.BEGAN);
+    two.angle = turnOf();
+    two.spread = spread();
+    sendGesture(two.mode === 'rotate' ? Gesture.ROTATE : Gesture.ZOOM, Phase.BEGAN);
+  }
 
   const toClient = (p) => ({ x: zoom.x + p.x * zoom.s, y: zoom.y + p.y * zoom.s });
   const fromClient = (c) => ({ x: (c.x - zoom.x) / zoom.s, y: (c.y - zoom.y) / zoom.s });
@@ -640,6 +812,7 @@ export function attachInput({
     try { canvas.setPointerCapture(e.pointerId); } catch {}
     touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
     const now = performance.now();
+    stopRolling();
     if (touches.size === 1) {
       placeCursor();
       drawCursor();
@@ -649,15 +822,24 @@ export function attachInput({
       tp.longTimer = setTimeout(() => { if (tp && !tp.moved && !tp.multi) tpStartDrag(); }, LONG_PRESS_MS);
       return;
     }
-    if (!tp) return;
+    if (!tp || tp.done) return;
     clearTimeout(tp.longTimer);
     tp.multi = true;
-    tp.two = { c: centroid(), spread: spread(), zoom: { ...zoom }, last: centroid(), mode: undefined };
+    tp.most = touches.size;
+    if (touches.size === 2 && rightClick) {
+      clearTimeout(rightClick);
+      rightClick = undefined;
+      tp.twice = true;
+    }
+    if (touches.size > 2) tpFinish();
+    // Three aren't what two began: they only swipe.
+    tpFingers(touches.size > 2 ? 'swipe' : tp.two?.mode);
   }
 
   function tpMove(e) {
     if (!tp || !touches.has(e.pointerId)) return;
-    if (tp.two && touches.size >= 2) decideMode(tp.two, tp.two, e);
+    if (tp.done) return;
+    if (tp.two && !tp.two.mode && touches.size >= 2) tpDecide(tp.two, e);
     touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (tp.two && touches.size >= 2) {
       const c = centroid();
@@ -665,7 +847,37 @@ export function attachInput({
       if (two.mode === 'zoom') {
         zoomTo(two.zoom.s * (spread() / (two.spread || 1)), c, two);
       } else if (two.mode === 'scroll') {
-        scrollBy(two.last.x - c.x, two.last.y - c.y, sendCursor());
+        const dx = two.last.x - c.x;
+        const dy = two.last.y - c.y;
+        two.canvas = sendCursor();
+        scrollBy(dx, dy, two.canvas);
+        // The fingers of one frame come one by one, at the same time: count them as one step.
+        two.dx = (two.dx ?? 0) + dx;
+        two.dy = (two.dy ?? 0) + dy;
+        const dt = performance.now() - two.lastT;
+        if (dt >= 4) {
+          two.vx = two.vx * 0.3 + (two.dx / dt) * 700;
+          two.vy = two.vy * 0.3 + (two.dy / dt) * 700;
+          two.dx = two.dy = 0;
+          two.lastT = performance.now();
+        }
+      } else if (two.mode === 'magnify') {
+        const now = spread();
+        if (two.spread > 0 && now !== two.spread) sendGesture(Gesture.ZOOM, Phase.CHANGED, now / two.spread - 1);
+        two.spread = now;
+      } else if (two.mode === 'rotate') {
+        const to = turnOf();
+        // Down is up here: clockwise adds to the angle, and takes from the computer's.
+        if (to !== two.angle) sendGesture(Gesture.ROTATE, Phase.CHANGED, -degrees(two.angle, to));
+        two.angle = to;
+      } else if (two.mode === 'swipe' && touches.size > 2) {
+        const by = reach() - two.reach;
+        if (whole() && touches.size > 3 && Math.abs(by) > Math.max(24, two.reach * 0.25) && Math.abs(by) > Math.hypot(c.x - two.c.x, c.y - two.c.y)) {
+          tp.done = true;
+          sendGesture(by < 0 ? Gesture.APPS : Gesture.SHOW_DESKTOP, Phase.ENDED);
+        } else if (swiped(two.c)) {
+          tp.done = true;
+        }
       }
       two.last = c;
       return;
@@ -692,18 +904,36 @@ export function attachInput({
 
   function tpUp(e, cancelled = false) {
     touches.delete(e.pointerId);
+    if (tp && !tp.done && tp.two && touches.size >= 2) {
+      const { mode } = tp.two;
+      tpFingers(mode);
+    }
     if (!tp || touches.size > 0) return;
     clearTimeout(tp.longTimer);
     const now = performance.now();
-    if (tp.dragging) {
+    const quick = !cancelled && now - tp.startT < TAP_MAX_MS * 1.5;
+    if (tp.done && !tp.dragging) {
+      // It did what it was for already.
+    } else if (tp.dragging) {
       sendCursor();
       send(Input.UP, { button: 0 });
       cursorEl.classList.remove('down');
     } else if (!cancelled && !tp.multi && !tp.moved && now - tp.startT < TAP_MAX_MS) {
       tpClick(0);
       lastTap = { t: now, x: e.clientX, y: e.clientY };
-    } else if (!cancelled && tp.multi && !tp.two?.mode && now - tp.startT < TAP_MAX_MS * 1.5) {
-      tpClick(2); // two-finger tap
+    } else if (quick && tp.multi && !tp.two?.mode) {
+      // Two-finger tap. On a Mac's own trackpad a second one zooms in on what's there.
+      if (!whole()) tpClick(2);
+      else if (tp.twice) { sendCursor(); sendGesture(Gesture.SMART_ZOOM, Phase.ENDED); }
+      else rightClick = setTimeout(() => { rightClick = undefined; tpClick(2); }, DOUBLE_TAP_MS);
+    } else if (quick && whole() && tp.most === 3 && tp.two.mode === 'swipe') {
+      sendCursor();
+      sendCombo([MAC_KEYCODES.ControlLeft, MAC_KEYCODES.MetaLeft, MAC_KEYCODES.KeyD]); // look up
+    } else {
+      tpFinish();
+      const { two } = tp;
+      // Still moving when let go of: it rolls on.
+      if (!cancelled && two?.mode === 'scroll' && now - two.lastT < 60) startRolling(two.vx, two.vy, two.canvas);
     }
     if (tp.two?.mode === 'zoom' && zoom.s < 1.05) resetZoom();
     tp = undefined;
@@ -714,8 +944,13 @@ export function attachInput({
     clearTimers();
     if (gesture?.pressed) send(Input.UP, { button: 0 });
     gesture = undefined;
+    stopRolling();
+    endPinch();
+    clearTimeout(rightClick);
+    rightClick = undefined;
     if (tp) {
       clearTimeout(tp.longTimer);
+      if (!tp.done) tpFinish();
       if (tp.dragging) {
         send(Input.UP, { button: 0 });
         cursorEl.classList.remove('down');
@@ -984,6 +1219,20 @@ export function attachInput({
 
   return {
     setTrackpad,
+    /** Whether the computer takes a trackpad's gestures as they are. */
+    setGestures(on) {
+      if (gestures && !on) endGestures();
+      gestures = Boolean(on);
+    },
+    /** Only a trackpad and keyboard: pinches are the computer's too. */
+    setBeside(on) {
+      endGestures();
+      beside = on;
+    },
+    /** Scrolling the other way, for a computer that turns it around itself. */
+    setReverseScroll(on) {
+      reverse = on;
+    },
     /** A display's picture in client pixels (letterboxed), or undefined before its size is known. */
     contentRect,
     /** The displays changed size or layout: keep the trackpad cursor on a picture. */
@@ -996,10 +1245,7 @@ export function attachInput({
       locked = on;
     },
     /** Presses keys in order and releases them in reverse, e.g. [Cmd, Tab]. */
-    sendCombo(keycodes) {
-      for (const keycode of keycodes) send(Input.KEY_DOWN, { keycode });
-      for (const keycode of [...keycodes].reverse()) send(Input.KEY_UP, { keycode });
-    },
+    sendCombo,
     /** The streamed displays (index = stream), for their size in desktop points. */
     setStreams(streams) {
       pointsWidths.length = 0;

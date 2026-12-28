@@ -26,7 +26,10 @@ export const FLAG_REFRESH = 4;
 export const VIDEO_HEADER_LEN = 20;
 export const INPUT_EVENT_LEN = 12;
 
-export const Input = { MOVE: 1, DOWN: 2, UP: 3, SCROLL: 4, KEY_DOWN: 5, KEY_UP: 6, PAD_BUTTON: 7, PAD_AXIS: 8, PAD_CONNECTED: 9, MOVE_BY: 10, PEN: 11, TEXT: 12 };
+export const Input = { MOVE: 1, DOWN: 2, UP: 3, SCROLL: 4, KEY_DOWN: 5, KEY_UP: 6, PAD_BUTTON: 7, PAD_AXIS: 8, PAD_CONNECTED: 9, MOVE_BY: 10, PEN: 11, TEXT: 12, GESTURE: 13 };
+/** What fingers do on a Mac's trackpad (glass_proto::GESTURE_*, PHASE_*), for `gesture`. */
+export const Gesture = { ZOOM: 0, ROTATE: 1, SMART_ZOOM: 2, SCROLL: 3, MOMENTUM: 4, SHOW_DESKTOP: 5, APPS: 6 };
+export const Phase = { BEGAN: 1, CHANGED: 2, ENDED: 4 };
 /** Text bytes in one TEXT event, and the most one piece of text may carry. */
 export const TEXT_CHUNK = INPUT_EVENT_LEN - 2;
 export const MAX_TEXT_BYTES = 4096;
@@ -148,6 +151,15 @@ export function penEvent(pen) {
 export function penFields({ near, pressure = 0, tiltX = 0, tiltY = 0, twist = 0 }) {
   const t = (v) => Math.max(-90, Math.min(90, Math.round(v))) & 0xff;
   return { button: near ? 1 : 0, keycode: t(tiltX) | (t(tiltY) << 8), a: Math.max(0, Math.min(1, pressure)), b: twist };
+}
+
+/**
+ * The fields of a gesture event, for `inputEvent(Input.GESTURE, …)`. `value`: how much further
+ * since the last one, a fraction for a zoom (0.1 is 10% larger), degrees counterclockwise for
+ * a rotation.
+ */
+export function gestureFields(kind, phase, value = 0) {
+  return { button: kind, keycode: phase, a: value };
 }
 
 /**
