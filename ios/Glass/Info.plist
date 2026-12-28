@@ -13,7 +13,6 @@
 	<key>CFBundleVersion</key><string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>GlassBase</key><string>$(GLASS_BASE)</string>
 	<key>LSRequiresIPhoneOS</key><true/>
-	<key>ITSAppUsesNonExemptEncryption</key><false/>
 	<key>CADisableMinimumFrameDurationOnPhone</key><true/>
 	<key>UIApplicationSceneManifest</key>
 	<dict><key>UIApplicationSupportsMultipleScenes</key><false/></dict>

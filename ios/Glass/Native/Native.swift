@@ -96,6 +96,7 @@ nonisolated enum Native {
     static func signInDone() async throws -> Bool { try await must { glass_sign_in_done() } }
     static func passkeyOptions() async throws -> PasskeyOptions { try await must { glass_passkey_options() } }
     static func passkeySignIn(_ passkey: String) async throws { let _: Bool? = try await answer { glass_passkey_sign_in(passkey) } }
+    static func deleteAccount(_ passkey: String) async throws { let _: Bool? = try await answer { glass_delete_account(passkey) } }
     static func signOut() async { await off { glass_sign_out() } }
 
     struct AccountRow: Decodable, Sendable {

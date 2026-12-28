@@ -404,4 +404,25 @@ final class HomeModel {
         show()
         Task { await Native.signOut() }
     }
+
+    /// The account and everything in it, once its passkey agrees.
+    func deleteAccount() {
+        signing?.cancel()
+        signing = Task {
+            do {
+                switch await PasskeyRequest.ask(try await Native.passkeyOptions()) {
+                case .signed(let answer): try await Native.deleteAccount(answer)
+                case .cancelled: return
+                // The website has a button for it too.
+                case .usePage: return page = URL(string: Native.base)?.appending(path: "computers")
+                }
+                account = []
+                signedIn = false
+                show()
+                say = "Your account was deleted."
+            } catch {
+                say = error.localizedDescription
+            }
+        }
+    }
 }

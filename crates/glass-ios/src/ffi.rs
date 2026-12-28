@@ -223,6 +223,14 @@ extern "C" fn glass_passkey_sign_in(passkey: Text) -> Given {
     answer(r)
 }
 
+/// Deletes the account, with what its passkey answered. Blocking.
+#[unsafe(no_mangle)]
+extern "C" fn glass_delete_account(passkey: Text) -> Given {
+    let passkey = text(passkey);
+    let r = serde_json::from_str(&passkey).map_err(Into::into).and_then(|a| signin::delete_account(&a)).map(|()| Value::Null);
+    answer(r)
+}
+
 /// What to ask the passkey to open the computer a session is waiting for: `{cmd, options}`.
 #[unsafe(no_mangle)]
 extern "C" fn glass_open_options(id: i64) -> Given {

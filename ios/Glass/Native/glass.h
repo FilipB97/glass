@@ -31,6 +31,7 @@ char *_Nullable glass_sign_in(void);
 char *_Nullable glass_sign_in_done(void);
 char *_Nullable glass_passkey_options(void);
 char *_Nullable glass_passkey_sign_in(const char *_Nonnull passkey);
+char *_Nullable glass_delete_account(const char *_Nonnull passkey);
 char *_Nullable glass_open_options(int64_t id);
 char *_Nullable glass_open_with(int64_t id, const char *_Nonnull cmd, const char *_Nonnull passkey);
 bool glass_signed_in(void);

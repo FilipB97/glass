@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SettingsSheet: View {
     let home: HomeModel
+    @State private var deleting = false
     @State private var previews = Store.previews
     @State private var trackpad = Store.trackpad ?? true
     @State private var reverse = Store.reverseScroll
@@ -17,7 +18,14 @@ struct SettingsSheet: View {
                 Section {
                     if home.signedIn {
                         Label("Signed in with your passkey", systemImage: "person.badge.key")
-                        Button("Sign out", role: .destructive) { home.signOut() }
+                        Button("Sign out") { home.signOut() }
+                        Button("Delete account…", role: .destructive) { deleting = true }
+                            .confirmationDialog("Delete your account?", isPresented: $deleting, titleVisibility: .visible) {
+                                Button("Delete account", role: .destructive) {
+                                    dismiss()
+                                    home.deleteAccount()
+                                }
+                            } message: { Text("Your list of computers goes, on all your devices. The computers themselves stay as they are. Your passkey confirms it.") }
                     } else {
                         Button(home.signingIn ? "Waiting for your passkey…" : "Sign in with a passkey", systemImage: "person.badge.key") {
                             dismiss()
@@ -28,7 +36,7 @@ struct SettingsSheet: View {
                             home.signIn(onPage: true)
                         }
                     }
-                } header: { Text("Account") } footer: { Text("Sign in to access your computers from any network.") }
+                } header: { Text("Account") } footer: { if !home.signedIn { Text("Sign in to access your computers from any network.") } }
                 Section("Remote control") {
                     Picker("Touch", systemImage: "hand.point.up.left", selection: $trackpad) {
                         Text("Move the pointer").tag(true)
@@ -52,6 +60,8 @@ struct SettingsSheet: View {
                 } footer: { Text("Asks each time you open Glass.") }
                 Section {
                     Link(destination: URL(string: "https://github.com/Ntarasiuk/glass")!) { Label("Glass on GitHub", systemImage: "chevron.left.forwardslash.chevron.right") }
+                    Link(destination: URL(string: "https://glassdesk.dev/support")!) { Label("Help and support", systemImage: "questionmark.circle") }
+                    Link(destination: URL(string: "https://glassdesk.dev/privacy")!) { Label("Privacy policy", systemImage: "hand.raised") }
                     LabeledContent("Version", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")
                 } header: { Text("About") } footer: {
                     Text("Pictures of Macs are Apple’s, sent by each Mac from its own macOS. Mac, MacBook Pro, Mac mini and the others are trademarks of Apple Inc.")
