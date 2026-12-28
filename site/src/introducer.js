@@ -3,8 +3,13 @@
 // browsers send an offer, the host answers. Nothing else passes through: the media and
 // input then flow directly between the two, end-to-end encrypted. The host signs its
 // answers, so even this service can't impersonate it.
+//
+// Going offline. A computer that's gone can't say so, so one whose owner asked for it leaves a
+// notification here beforehand, sealed for their phone like any other (src/push.js). It goes
+// out once, when the computer hasn't been heard for a few minutes, and is kept nowhere else.
 
 import { DurableObject } from 'cloudflare:workers';
+import { MAX_MESSAGE, send } from './push.js';
 
 const MAX_CLIENTS = 32;
 const MAX_OFFERS_PER_SOCKET = 5;
@@ -16,6 +21,11 @@ const RELAY_WAIT_MS = 70_000;
 const RELAY_IN_FLIGHT = 4;
 // Host connections that haven't signed in yet: a real one does at once, so the oldest go first.
 const MAX_UNSIGNED_HOSTS = 4;
+// How long without a word from a computer means it's offline: longer than an update, a restart
+// of Glass or a change of network takes. (It says something every 20 seconds.)
+const OFFLINE_AFTER_MS = 4 * 60_000;
+const MAX_NOTES = 16;
+const NOTE_TRIES = 3;
 
 export class Introducer extends DurableObject {
   constructor(ctx, env) {
@@ -42,7 +52,7 @@ export class Introducer extends DurableObject {
       unsigned.sort((a, b) => (a.meta?.at ?? 0) - (b.meta?.at ?? 0));
       for (const { ws } of unsigned.slice(0, Math.max(0, unsigned.length + 1 - MAX_UNSIGNED_HOSTS))) ws.close(4008, 'never signed in');
       this.ctx.acceptWebSocket(server, ['host']);
-      server.serializeAttachment({ role: 'host', hostId, nonce, authed: false, at: Date.now() });
+      server.serializeAttachment({ role: 'host', hostId, nonce, site: url.searchParams.get('site'), authed: false, at: Date.now() });
       server.send(JSON.stringify({ t: 'challenge', nonce }));
     } else {
       if (this.ctx.getWebSockets('client').length >= MAX_CLIENTS) return new Response('Busy', { status: 503 });
@@ -144,6 +154,7 @@ export class Introducer extends DurableObject {
       ws.send(JSON.stringify({ t: 'ready' }));
       return;
     }
+    if (msg.t === 'whenOffline') return this.keepNotes(msg.notes, meta.site);
     if (msg.t === 'result' && typeof msg.id === 'string') {
       this.pending.get(msg.id)?.done({ ok: msg.ok === true, message: String(msg.message ?? '').slice(0, 2500) });
       return;
@@ -176,17 +187,70 @@ export class Introducer extends DurableObject {
   }
 
   async webSocketClose(ws, code) {
-    this.ended(ws);
+    await this.ended(ws);
     try { ws.close(code, 'closing'); } catch {}
   }
 
   async webSocketError(ws) {
-    this.ended(ws);
+    await this.ended(ws);
   }
 
-  ended(ws) {
+  async ended(ws) {
     const meta = ws.deserializeAttachment();
-    if (meta?.role === 'host') this.hostGone(meta.nonce);
+    if (meta?.role !== 'host') return;
+    this.hostGone(meta.nonce);
+    // From here on it isn't heard, unless it's here on a newer connection.
+    const other = this.ctx.getWebSockets('host').some((w) => w !== ws && w.deserializeAttachment()?.authed);
+    if (meta.authed && !other && (await this.ctx.storage.get('notes'))) await this.ctx.storage.put('gone', Date.now());
+  }
+
+  // ---- When it goes offline ----
+
+  /** The notes to send when this computer is gone, in place of those it left before. None: it takes them back. */
+  async keepNotes(notes, site) {
+    const fits = (v, max) => typeof v === 'string' && v.length <= max;
+    const kept = (Array.isArray(notes) ? notes : [])
+      .filter((n) => fits(n?.to, 256) && fits(n.auth, 1024) && fits(n.body, Math.ceil((MAX_MESSAGE * 4) / 3)))
+      .slice(0, MAX_NOTES)
+      .map(({ to, auth, body }) => ({ to, auth, body }));
+    if (!kept.length && !(await this.ctx.storage.get('notes'))) return;
+    await this.ctx.storage.deleteAll();
+    if (!kept.length) return this.ctx.storage.deleteAlarm();
+    await this.ctx.storage.put('notes', { site, kept, tries: 0 });
+    await this.ctx.storage.setAlarm(Date.now() + this.patience());
+  }
+
+  /** Looks whether the computer is still there, for as long as it has notes here. */
+  async alarm() {
+    const left = await this.ctx.storage.get('notes');
+    if (!left) return;
+    const host = this.host();
+    // Its connection can look open long after the power went: what counts is when it last spoke.
+    const spoke = host && Math.max(host.deserializeAttachment().authedAt, this.ctx.getWebSocketAutoResponseTimestamp(host)?.getTime() ?? 0);
+    // No connection, and nothing says since when: from now. (This site restarting ends them all.)
+    const since = spoke ?? (await this.ctx.storage.get('gone')) ?? Date.now();
+    if (host) await this.ctx.storage.delete('gone');
+    else await this.ctx.storage.put('gone', since);
+    const due = since + this.patience();
+    if (Date.now() < due) return this.ctx.storage.setAlarm(due);
+
+    const again = [];
+    for (const note of left.kept) {
+      const url = new URL('/api/push', left.site);
+      url.searchParams.set('to', note.to);
+      const headers = { authorization: note.auth, 'content-encoding': 'aes128gcm', ttl: '43200', urgency: 'high' };
+      const status = await send(new Request(url, { method: 'POST', headers, body: fromB64url(note.body) }), this.env, url).then((r) => r.status, () => 502);
+      if (status === 429 || status >= 500) again.push(note);
+    }
+    // Once each. When it's back, it leaves new ones.
+    if (!again.length || left.tries + 1 >= NOTE_TRIES) return this.ctx.storage.deleteAll();
+    await this.ctx.storage.put('notes', { ...left, kept: again, tries: left.tries + 1 });
+    await this.ctx.storage.setAlarm(Date.now() + Math.min(60_000, this.patience()));
+  }
+
+  /** (Tests can't wait as long.) */
+  patience() {
+    return Number(this.env.OFFLINE_AFTER_MS) || OFFLINE_AFTER_MS;
   }
 }
 

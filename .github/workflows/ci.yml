@@ -134,6 +134,7 @@ jobs:
         run: npm ci --no-audit --no-fund
       - run: node --test tests/site/site.test.mjs
       - run: node --test tests/site/accounts.test.mjs
+      - run: node --test tests/site/push.test.mjs
 
   android:
     needs: changes

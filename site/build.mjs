@@ -82,7 +82,7 @@ function footer(modified, { wrap = true } = {}) {
   const compare = guides.map((g) => `<a href="${g.path}">${esc(g.label)}</a>`).join('');
   return `<footer class="site${wrap ? ' wrap' : ''}">
     <span>Glass is a free, open-source remote desktop for Mac, Windows and Linux (MIT). Updated <time datetime="${modified}">${human(modified)}</time>.</span>
-    <nav aria-label="Footer"><a href="/features">Features</a><a href="/docs">Documentation</a><a href="/changelog">Changelog</a><a href="/guides">Guides</a><a href="/help">Quick support</a><a href="/docs#code-signing-policy">Code signing policy</a><a href="/features#feedback">Feedback</a><a href="https://github.com/Ntarasiuk/glass">Star on GitHub</a><a href="/docs.md">docs.md</a><a href="/llms.txt">llms.txt</a><a href="/install.sh">install.sh</a></nav>
+    <nav aria-label="Footer"><a href="/features">Features</a><a href="/docs">Documentation</a><a href="/changelog">Changelog</a><a href="/guides">Guides</a><a href="/help">Quick support</a><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="/docs#code-signing-policy">Code signing policy</a><a href="/features#feedback">Feedback</a><a href="https://github.com/Ntarasiuk/glass">Star on GitHub</a><a href="/docs.md">docs.md</a><a href="/llms.txt">llms.txt</a><a href="/install.sh">install.sh</a></nav>
     <nav aria-label="Guides and comparisons">${compare}</nav>
   </footer>`;
 }
@@ -345,6 +345,19 @@ ${rest}
 <aside class="related"><h2>More guides</h2><ul>${related}</ul></aside>`,
   });
 }
+// Help, and what Glass knows about anyone: the App Store links to both.
+for (const [name, description] of [
+  ['privacy', 'What Glass and glassdesk.dev know about you, where it goes, how long it stays and how to delete it.'],
+  ['support', 'Get help with Glass on your computer, iPhone, iPad or browser, and how to reach the person who makes it.'],
+]) {
+  const markdown = readFileSync(`pages/${name}.md`, 'utf8');
+  const title = markdown.match(/^# (.+)$/m)[1];
+  writePage(`/${name}`, {
+    title, description, install: false, modified: lastModified(`pages/${name}.md`), type: 'website', body: marked.parse(markdown),
+    graph: [ORG, { '@type': 'WebPage', '@id': `${SITE}/${name}#page`, url: `${SITE}/${name}`, name: title, isPartOf: { '@id': `${SITE}/#website` }, publisher: { '@id': `${SITE}/#organization` } }],
+  });
+}
+
 const guidesModified = guides.map((g) => lastModified(g.src)).sort().at(-1) ?? lastModified('build.mjs');
 writePage('/guides', {
   title: 'Remote desktop guides and comparisons · Glass',
@@ -371,7 +384,7 @@ writePage('/guides', {
 });
 
 /** A page in the docs' layout: head, header, body, shared footer. */
-function writePage(path, { title, description, modified, type, graph, body: content, mainClass = 'doc' }) {
+function writePage(path, { title, description, modified, type, graph, body: content, mainClass = 'doc', install = true }) {
   const url = `${SITE}${path}`;
   mkdirSync(`public${path}`, { recursive: true });
   writeFileSync(
@@ -411,8 +424,8 @@ function writePage(path, { title, description, modified, type, graph, body: cont
     </header>
     <main class="${mainClass}">
 ${content}
-<div class="command lg-glass-surface cta" data-lg-preset="control" data-copy="curl -fsSL glassdesk.dev | sh"><code><span class="prompt" aria-hidden="true">$</span> curl -fsSL glassdesk.dev | sh</code><ui-button><button type="button" class="copy">Copy</button></ui-button></div>
-<p class="hint">Try Glass: run this on the Mac or Linux computer you want to reach (<a href="/windows">on Windows?</a>). Free and <a href="https://github.com/Ntarasiuk/glass">open source</a>.</p>
+${install ? `<div class="command lg-glass-surface cta" data-lg-preset="control" data-copy="curl -fsSL glassdesk.dev | sh"><code><span class="prompt" aria-hidden="true">$</span> curl -fsSL glassdesk.dev | sh</code><ui-button><button type="button" class="copy">Copy</button></ui-button></div>
+<p class="hint">Try Glass: run this on the Mac or Linux computer you want to reach (<a href="/windows">on Windows?</a>). Free and <a href="https://github.com/Ntarasiuk/glass">open source</a>.</p>` : ''}
     </main>
     ${footer(modified, { wrap: false })}
   </div>
@@ -444,6 +457,8 @@ const pages = [
   ...HOST_PAGES.map((p) => [`/${p.slug}`, 'platforms.mjs']),
   ['/docs', 'docs.md'],
   ['/changelog', '../CHANGELOG.md'],
+  ['/support', 'pages/support.md'],
+  ['/privacy', 'pages/privacy.md'],
   ...guides.map((g) => [g.path, g.src]),
 ];
 writeFileSync(

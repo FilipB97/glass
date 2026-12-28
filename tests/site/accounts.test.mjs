@@ -542,7 +542,7 @@ test('a passkey signs the Android app in without a browser, and only that app', 
 
   // Another app, or a web page, answering here; the app's answer on the web's side.
   assert.equal((await appSignIn(key, { origin: 'android:apk-key-hash:AAAA' })).status, 400);
-  assert.equal((await appSignIn(key, { origin: BASE })).status, 400);
+  assert.equal((await appSignIn(key, { origin: 'https://evil.example' })).status, 400);
   assert.equal((await signIn(new Browser(), key, { origin: APP_ORIGIN })).status, 400);
   // For another site, tampered with, or on no account.
   assert.equal((await appSignIn(key, { rpId: 'evil.example' })).status, 400);
@@ -553,6 +553,43 @@ test('a passkey signs the Android app in without a browser, and only that app', 
   const answer = { name: 'Pixel', ...(await key.asserted(options, { origin: APP_ORIGIN })) };
   assert.equal((await appCall('/api/app/session', { method: 'POST', body: answer })).status, 200);
   assert.equal((await appCall('/api/app/session', { method: 'POST', body: answer })).status, 400);
+});
+
+// iOS names the site itself, and only lets an app the site vouches for ask.
+test('the site vouches for the iOS app, and a passkey signs it in', async () => {
+  const res = await fetch(`${BASE}/.well-known/apple-app-site-association`, { redirect: 'manual' });
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get('content-type'), /^application\/json/);
+  const said = await res.json();
+  assert.deepEqual(said.webcredentials.apps, ['CDCFVD58KG.dev.glassdesk.app']);
+  assert.deepEqual(said.applinks.details[0].appIDs, said.webcredentials.apps);
+
+  const { key, account } = await newAccount();
+  const { status, body } = await appSignIn(key, { userHandle: account, origin: BASE });
+  assert.equal(status, 200, JSON.stringify(body));
+  assert.deepEqual((await appCall('/api/app/computers', { token: body.token })).body, { computers: [] });
+});
+
+test('an account is deleted from the app only with its own passkey', async () => {
+  const { browser, key } = await newAccount();
+  const other = await newAccount();
+  await browser.call('/api/account/computers', { method: 'POST', body: { claim: (await (await hostKey()).claim()).code } });
+  const { token } = (await appSignIn(key)).body;
+  const remove = async (k, t = token) => {
+    const { body: options } = await appCall('/api/app/challenge', { method: 'POST', body: {} });
+    return (await appCall('/api/app/account/delete', { method: 'POST', token: t, body: await k.asserted(options, { origin: APP_ORIGIN }) })).status;
+  };
+  assert.equal((await appCall('/api/app/account/delete', { method: 'POST', token, body: {} })).status, 400);
+  assert.equal(await remove(other.key), 403);
+  assert.equal(await remove(key, 'x'.repeat(43)), 401);
+  assert.equal((await appCall('/api/app/computers', { token })).body.computers.length, 1);
+
+  assert.equal(await remove(key), 200);
+  assert.equal((await appCall('/api/app/computers', { token })).status, 401);
+  assert.equal((await appSignIn(key)).body.unknown, true);
+  assert.equal((await browser.call('/api/account/computers')).status, 401);
+  // The other one is as it was.
+  assert.equal((await appSignIn(other.key)).status, 200);
 });
 
 test('the Android app passes on an opening for its own computers, and nothing else', async () => {

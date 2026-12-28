@@ -41,5 +41,11 @@
   "vars": { "AL_DASHBOARD": "https://app.asktraffic.ai" },
   "routes": [{ "pattern": "glassdesk.dev", "custom_domain": true }],
   "workers_dev": true,
-  "observability": { "enabled": true }
+  // How often notifications may go to the iPhone app (src/push.js), counted in memory.
+  "ratelimits": [
+    { "name": "PUSH_PER_PHONE", "namespace_id": "7301", "simple": { "limit": 30, "period": 60 } },
+    { "name": "PUSH_PER_SENDER", "namespace_id": "7302", "simple": { "limit": 300, "period": 60 } }
+  ],
+  // Queries stay out of the logs: a notification's says which phone it's for.
+  "observability": { "enabled": true, "redact_query_string": true }
 }
