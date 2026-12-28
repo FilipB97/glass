@@ -167,7 +167,12 @@ final class SessionUITests: XCTestCase {
         app.buttons["Messages"].swipeUp()
         sleep(1)
         shoot("menu-all")
-        app.buttons["How it works"].tap()
+        let how = app.buttons["How it works"]
+        for _ in 0..<3 where !how.isHittable {
+            app.buttons["Sound"].swipeUp()
+            sleep(1)
+        }
+        how.tap()
         XCTAssert(app.buttons["Got it"].waitForExistence(timeout: 3))
         shoot("lesson")
         app.buttons["Got it"].tap()
