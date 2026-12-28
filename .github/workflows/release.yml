@@ -1,7 +1,9 @@
 name: Release
 
-# Push a tag like v0.2.0 (matching Cargo.toml) to build, sign and publish a release.
-# scripts/release.sh does it all: tags, waits for this run, then deploys glassdesk.dev with wrangler.
+# Push a tag like v0.2.0 (matching Cargo.toml) to build the Linux and Windows downloads into a
+# draft release. The Mac ones are built and signed on the maintainer's Mac: scripts/release.sh
+# does it all (builds them, tags, waits for this run, adds them, publishes the draft, then
+# deploys glassdesk.dev with wrangler).
 # Run it by hand (Actions › Release › Run workflow) to check the build and signing without
 # publishing anything.
 on:
@@ -13,62 +15,6 @@ permissions:
   contents: write
 
 jobs:
-  # Each architecture builds on its own runner, at the same time.
-  macos-build:
-    runs-on: macos-latest
-    strategy:
-      matrix:
-        target: [aarch64-apple-darwin, x86_64-apple-darwin]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with: { targets: '${{ matrix.target }}' }
-      # A tag can only restore caches saved on main (warm-release-cache.yml saves them), and
-      # saves none of its own.
-      - uses: Swatinem/rust-cache@v2
-        with: { shared-key: 'release-${{ matrix.target }}', save-if: "${{ github.ref == 'refs/heads/main' }}" }
-      - run: cargo build --release -p glass-host --target ${{ matrix.target }}
-      - uses: actions/upload-artifact@v4
-        with:
-          name: glass-host-${{ matrix.target }}
-          path: target/${{ matrix.target }}/release/glass-host
-          if-no-files-found: error
-
-  # One universal binary, the audio driver and the signature.
-  macos:
-    needs: macos-build
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with: { name: glass-host-aarch64-apple-darwin, path: target/aarch64-apple-darwin/release }
-      - uses: actions/download-artifact@v4
-        with: { name: glass-host-x86_64-apple-darwin, path: target/x86_64-apple-darwin/release }
-      - name: Install rcodesign (prebuilt, pinned and checked)
-        run: |
-          v=0.29.0
-          curl -fsSL -o "$RUNNER_TEMP/rcodesign.tgz" "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F$v/apple-codesign-$v-macos-universal.tar.gz"
-          echo "d98372d5524226ccf9dc0eda03d4e4f5826182dabb2fc3f2bd303ed9113a748d  $RUNNER_TEMP/rcodesign.tgz" | shasum -a 256 -c -
-          mkdir -p "$RUNNER_TEMP/bin"
-          tar -xzf "$RUNNER_TEMP/rcodesign.tgz" -C "$RUNNER_TEMP/bin" --strip-components=1 "apple-codesign-$v-macos-universal/rcodesign"
-          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-      - name: Package and sign
-        env:
-          GLASS_PREBUILT: '1'
-          SIGNING_KEY: ${{ secrets.GLASS_SIGNING_KEY }}
-          SIGNING_CERT: ${{ secrets.GLASS_SIGNING_CERT }}
-        run: |
-          # Only the key files are private: a umask left at 077 makes every file in the tarball
-          # 0700, and coreaudiod can't read the microphone driver (#170).
-          (umask 077
-           printf '%s\n' "$SIGNING_KEY" > "$RUNNER_TEMP/signing.key"
-           printf '%s\n' "$SIGNING_CERT" > "$RUNNER_TEMP/signing.crt")
-          GLASS_SIGNING_KEY="$RUNNER_TEMP/signing.key" GLASS_SIGNING_CERT="$RUNNER_TEMP/signing.crt" \
-            scripts/package.sh macos
-          rm -f "$RUNNER_TEMP/signing.key"
-      - uses: actions/upload-artifact@v4
-        with: { name: dist-macos, path: dist/ }
-
   linux:
     # PipeWire bindings need PipeWire ≥ 1.0 headers, so build on 24.04 (binary needs glibc ≥ 2.39:
     # Arch/Omarchy, Fedora 40+, Ubuntu 24.04+). Each architecture builds natively on its own runner.
@@ -251,15 +197,11 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: 'dist-windows-${{ matrix.arch }}', path: dist/ }
 
-  publish:
-    needs: [macos, linux, windows]
+  draft:
+    needs: [linux, windows]
     # A hand-run build stops before here: nothing is published.
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
-    env:
-      # Optional: without these scripts/release.sh deploys the site with wrangler once this run ends.
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -268,7 +210,7 @@ jobs:
         run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           test "v$version" = "$GITHUB_REF_NAME" || { echo "tag $GITHUB_REF_NAME != v$version"; exit 1; }
-      - name: GitHub release
+      - name: Draft release
         env: { GH_TOKEN: '${{ github.token }}' }
         run: |
           # The notes: this version's entry in CHANGELOG.md, then GitHub's list of pull requests.
@@ -282,8 +224,9 @@ jobs:
           { echo; awk '/^## Code signing policy$/ { on = 1 } on && /^## / && !/Code signing/ { exit } on' site/docs.md | sed 's/^## /### /'; } >> notes.md
           # A version with a suffix (0.11.0-windows.1) is a pre-release: never "Latest".
           case "$version" in *-*) pre=(--prerelease --latest=false) ;; *) pre=() ;; esac
-          # Every platform's archive, the Windows MSIs, and their .sha256 files.
-          gh release create "$GITHUB_REF_NAME" dist/glass-[0-9]* "${pre[@]}" --notes-file notes.md --generate-notes --title "Glass $GITHUB_REF_NAME"
+          # The Linux and Windows archives, the MSIs, and their .sha256 files. A draft until
+          # scripts/release.sh has added the Mac ones.
+          gh release create "$GITHUB_REF_NAME" dist/glass-[0-9]* --draft "${pre[@]}" --notes-file notes.md --generate-notes --title "Glass $GITHUB_REF_NAME"
       # The winget manifests for this release, to submit to microsoft/winget-pkgs by hand
       # (packaging/winget/README.md).
       - name: winget manifests
@@ -292,11 +235,3 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: ${{ !contains(github.ref_name, '-') }}
         with: { name: winget-manifests, path: dist/winget/ }
-      # Not for a pre-release: the installers and updates keep serving the last release.
-      - uses: actions/setup-node@v4
-        if: ${{ env.CLOUDFLARE_API_TOKEN != '' && !contains(github.ref_name, '-') }}
-        with: { node-version: 24 }
-      - name: Deploy glassdesk.dev (installer serves the new release)
-        if: ${{ env.CLOUDFLARE_API_TOKEN != '' && !contains(github.ref_name, '-') }}
-        working-directory: site
-        run: npm ci && npm run deploy

@@ -255,6 +255,8 @@ The terminal you run it from needs Screen Recording and Accessibility permission
 ```sh
 scripts/test.sh                             # everything: Rust, JS, end-to-end, site, Linux (if Docker is running)
 scripts/test.sh e2e                         # just the browser end-to-end suite
+scripts/test.sh mac                         # the Mac host's tests (GitHub only runs Linux and Windows)
+scripts/test.sh ios                         # the iPhone app's unit tests, in a simulator
 ./scripts/package.sh                        # universal release tarball in dist/
 scripts/linux/build.sh [test]               # Linux x86_64 build/tests in an Arch container
 cd site && npm install && npm run dev       # site locally (wrangler dev)
@@ -272,7 +274,7 @@ If Glass is useful to you, a ⭐ helps other people find it.
 
 ## Code signing policy
 
-Releases are signed in GitHub Actions from this repository's source; Windows signing is being set up through SignPath Foundation. See the [code signing policy](https://glassdesk.dev/docs#code-signing-policy).
+Releases are built from this repository's source: Linux and Windows in GitHub Actions, macOS on the maintainer's Mac, where it's signed; Windows signing is being set up through SignPath Foundation. See the [code signing policy](https://glassdesk.dev/docs#code-signing-policy).
 
 ## License
 
