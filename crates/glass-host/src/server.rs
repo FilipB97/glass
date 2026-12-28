@@ -1253,6 +1253,7 @@ async fn control(
             }
             let video = shared.video.clone();
             let picture = want.picture;
+            crate::testmode::record("look", serde_json::json!(picture));
             let shot = tokio::task::spawn_blocking(move || picture.then(|| crate::peek::take(&video)).flatten());
             let stats = tokio::task::spawn_blocking(crate::stats::read);
             let (shot, stats) = (shot.await.ok().flatten(), stats.await.ok());

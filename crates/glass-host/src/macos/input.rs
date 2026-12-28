@@ -275,7 +275,7 @@ impl Injector {
                     self.held.remove(&keycode);
                 }
                 let ev = CGEvent::new_keyboard_event(self.source.as_deref(), keycode, down);
-                self.post(ev);
+                self.post_with(ev, key_flags(keycode));
             }
         }
     }
@@ -443,9 +443,14 @@ impl Injector {
     }
 
     fn post(&self, ev: Option<CFRetained<CGEvent>>) {
+        self.post_with(ev, CGEventFlags(0));
+    }
+
+    /// With flags of the event's own, besides those of the modifiers held.
+    fn post_with(&self, ev: Option<CFRetained<CGEvent>>, own: CGEventFlags) {
         if let Some(ev) = ev {
             declare_user_active();
-            CGEvent::set_flags(Some(&ev), held_flags(self.held.iter().copied()));
+            CGEvent::set_flags(Some(&ev), CGEventFlags(held_flags(self.held.iter().copied()).0 | own.0));
             // Lets privacy mode's event tap tell these from the local keyboard and mouse.
             CGEvent::set_integer_value_field(
                 Some(&ev),
@@ -497,6 +502,21 @@ fn mouse_button(button: u8, down: bool) -> Option<(CGEventType, CGMouseButton)> 
 /// The modifier flags of the keys down: one held with its other-side twin let go still counts.
 fn held_flags(keys: impl Iterator<Item = u16>) -> CGEventFlags {
     CGEventFlags(keys.filter_map(modifier_flag).fold(0, |flags, flag| flags | flag.0))
+}
+
+/// What a real keyboard says of some keys, whatever is held with them. macOS's own shortcuts
+/// (Mission Control, Spaces, Show Desktop) are for keys that say it: without, ⌃↑ does nothing.
+fn key_flags(keycode: u16) -> CGEventFlags {
+    let (function, pad) = (CGEventFlags::MaskSecondaryFn.0, CGEventFlags::MaskNumericPad.0);
+    CGEventFlags(match keycode {
+        // The arrows.
+        0x7B..=0x7E => function | pad,
+        // F1 to F19; Clear, Help, Home, Page Up, Forward Delete, End, Page Down.
+        0x7A | 0x78 | 0x63 | 0x76 | 0x60 | 0x61 | 0x62 | 0x64 | 0x65 | 0x6D | 0x67 | 0x6F | 0x69 | 0x6B | 0x71 | 0x6A | 0x40 | 0x47 | 0x4F | 0x50 | 0x72..=0x75 | 0x77 | 0x79 => function,
+        // The keypad.
+        0x41 | 0x43 | 0x45 | 0x4B | 0x4C | 0x4E | 0x51..=0x59 | 0x5B | 0x5C => pad,
+        _ => 0,
+    })
 }
 
 /// `keys` in the order to let go of them: modifiers last.
@@ -606,6 +626,17 @@ mod tests {
         assert_eq!(flags(&[KVK_RIGHT_COMMAND]), command, "the left one let go");
         assert_eq!(flags(&[KVK_COMMAND, KVK_SHIFT, KVK_V]), command | CGEventFlags::MaskShift.0);
         assert_eq!(flags(&[KVK_V]), 0);
+    }
+
+    #[test]
+    fn keys_say_what_a_real_keyboards_do() {
+        // As macOS itself makes them.
+        let source = CGEventSource::new(CGEventSourceStateID::Private);
+        let mask = CGEventFlags::MaskSecondaryFn.0 | CGEventFlags::MaskNumericPad.0;
+        let made = |key| CGEvent::flags(CGEvent::new_keyboard_event(source.as_deref(), key, true).as_deref()).0 & mask;
+        let keys = (0..0x80u16).filter(|k| modifier_flag(*k).is_none() && *k != 0x3F);
+        let odd: Vec<String> = keys.filter(|&k| key_flags(k).0 != made(k)).map(|k| format!("{k:#x}: {:#x}", made(k))).collect();
+        assert!(odd.is_empty(), "{odd:?}");
     }
 
     #[test]
