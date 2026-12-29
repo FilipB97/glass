@@ -57,15 +57,23 @@ fn field(typed: &[u16], secret: bool) -> Page {
     px
 }
 
-fn picture(page: &Page) -> Picture {
-    let p = buffer::blank(W, H);
-    p.write(|out| {
+/// The colour of a pixel, in `full` colour: it goes where its luma does.
+fn tint(luma: u8) -> u8 {
+    128 - (255 - luma) / 4
+}
+
+fn picture(page: &Page, full: bool) -> Picture {
+    let p = buffer::blank(W, H, full);
+    buffer::write(&p, |out| {
         out.uv.fill(128);
         for (o, i) in out.y.chunks_exact_mut(out.y_stride).zip(page.chunks_exact(W)) {
             o[..W].copy_from_slice(i);
         }
+        for (o, i) in out.uv.chunks_exact_mut(out.uv_stride).zip(page.chunks_exact(W)).filter(|_| full) {
+            o.chunks_exact_mut(2).zip(i).for_each(|(o, i)| o.fill(tint(*i)));
+        }
     });
-    p
+    Picture::new(p, &mut None).unwrap()
 }
 
 /// How many pixels are otherwise.
@@ -75,16 +83,21 @@ fn off(a: &Page, b: &Page) -> usize {
 
 struct There {
     ahead: Ahead,
+    full: bool,
     number: u64,
     now: Ms,
 }
 
 impl There {
     fn new() -> Self {
+        Self::of(false)
+    }
+
+    fn of(full: bool) -> Self {
         let mut ahead = Ahead::default();
         ahead.set(true);
         ahead.sent_at(&InputEvent::MouseMove { x: 0.5, y: 0.6, stream: 0 }, |_| H as f64, 0.);
-        Self { ahead, number: 0, now: 1000. }
+        Self { ahead, full, number: 0, now: 1000. }
     }
 
     fn send(&mut self, ev: InputEvent) {
@@ -94,9 +107,12 @@ impl There {
     /// This picture comes: what's shown?
     fn comes(&mut self, raw: &Page) -> Page {
         self.number += 1;
-        let Some((p, part)) = self.ahead.show_at(0, self.number, &picture(raw), WAY, self.now) else { return raw.clone() };
+        let Some((p, part)) = self.ahead.show_at(0, self.number, &picture(raw, self.full), WAY, self.now) else { return raw.clone() };
         assert!(part[0] >= 0. && part[1] >= 0. && part[2] > part[0] && part[3] > part[1]);
-        p.read(|p| (0..H).flat_map(|y| p.row(y).to_vec()).collect()).unwrap()
+        p.read(|p| {
+            assert!(p.full == self.full && (!p.full || (0..W * H).map(|i| p.at(i % W, i / W)).all(|[y, u, v]| (u, v) == (tint(y), tint(y)))));
+            (0..H).flat_map(|y| p.row(y).to_vec()).collect()
+        }).unwrap()
     }
 
     /// Types these, one every 120 ms, and what's seen of each comes `DELAY` later. `look`: how many are there and
@@ -121,7 +137,16 @@ impl There {
 
 #[test]
 fn a_page_scrolls_before_its_pictures_come() {
-    let mut t = There::new();
+    scrolls(There::new());
+}
+
+#[test]
+fn so_it_does_in_full_colour() {
+    scrolls(There::of(true));
+    types(There::of(true));
+}
+
+fn scrolls(mut t: There) {
     let (mut without, mut with) = (0, 0);
     let mut gone = vec![(0., 400)];
     for tick in 0..60 {
@@ -174,7 +199,10 @@ fn a_page_that_doesnt_follow_goes_back() {
 
 #[test]
 fn letters_are_there_before_their_pictures_once_theyre_known() {
-    let mut t = There::new();
+    types(There::new());
+}
+
+fn types(mut t: There) {
     t.comes(&vec![255; W * H]);
     let (mut without, mut with, mut ahead) = (0, 0, 0);
     let typed = [1, 2, 3, 1, 2, 3, 3, 1, 2, 1, 1, 3, 2, 2, 1, 3];

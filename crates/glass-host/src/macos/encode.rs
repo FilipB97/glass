@@ -20,13 +20,16 @@ use objc2_core_media::{
     kCMVideoCodecType_HEVC,
 };
 use objc2_core_video::{
-    CVAttachmentMode, CVImageBuffer, CVPixelBufferGetPixelFormatType, kCVImageBufferColorPrimariesKey,
+    CVAttachmentMode, CVImageBuffer, CVPixelBuffer, CVPixelBufferCreate, CVPixelBufferGetPixelFormatType, CVPixelBufferPool,
+    kCVImageBufferColorPrimariesKey,
     kCVImageBufferColorPrimaries_ITU_R_709_2, kCVImageBufferColorPrimaries_P3_D65,
     kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_sRGB,
-    kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_709_2, kCVPixelFormatType_32BGRA,
+    kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_709_2, kCVPixelBufferHeightKey, kCVPixelBufferIOSurfacePropertiesKey,
+    kCVPixelBufferPixelFormatTypeKey, kCVPixelBufferWidthKey, kCVPixelFormatType_32BGRA, kCVPixelFormatType_444YpCbCr8BiPlanarVideoRange,
 };
 use objc2_video_toolbox::{
-    VTCompressionSession, VTEncodeInfoFlags, VTSessionSetProperty,
+    VTCompressionSession, VTEncodeInfoFlags, VTPixelTransferSession, VTSessionSetProperty,
+    kVTPixelTransferPropertyKey_DestinationYCbCrMatrix, kVTPixelTransferPropertyKey_RealTime,
     kVTCompressionPropertyKey_AllowFrameReordering, kVTCompressionPropertyKey_AverageBitRate,
     kVTCompressionPropertyKey_ColorPrimaries, kVTCompressionPropertyKey_TransferFunction,
     kVTCompressionPropertyKey_YCbCrMatrix,
@@ -35,7 +38,7 @@ use objc2_video_toolbox::{
     kVTCompressionPropertyKey_MinAllowedFrameQP, kVTCompressionPropertyKey_ProfileLevel,
     kVTCompressionPropertyKey_RealTime,
     kVTEncodeFrameOptionKey_ForceKeyFrame, kVTProfileLevel_H264_High_AutoLevel,
-    kVTProfileLevel_HEVC_Main_AutoLevel, kVTProfileLevel_HEVC_Main42210_AutoLevel,
+    kVTProfileLevel_HEVC_Main_AutoLevel,
     kVTVideoEncoderSpecification_EnableLowLatencyRateControl,
     kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder,
 };
@@ -208,11 +211,62 @@ pub fn label(image: &CVImageBuffer, p3: bool) {
     }
 }
 
+/// VideoToolbox's name for HEVC with colour as large as the picture. Its headers don't have it;
+/// encoders that can say so (`kVTCompressionPropertyKey_ProfileLevel`'s supported values).
+const HEVC_MAIN_444: &str = "HEVC_Main444_AutoLevel";
+/// What it takes for that. Given anything else (BGRA, 4:2:2), it writes 4:2:0 in low-latency
+/// mode and says nothing, whatever the profile.
+const PIXEL_FORMAT_444V: u32 = kCVPixelFormatType_444YpCbCr8BiPlanarVideoRange;
+
+/// Captured BGRA to what `HEVC_MAIN_444` takes, on the GPU: 1.4 ms at 2560×1440, 5 at
+/// 5120×2880 (M3 Max).
+struct ToFull {
+    session: CFRetained<VTPixelTransferSession>,
+    pool: CFRetained<CVPixelBufferPool>,
+}
+
+impl ToFull {
+    fn new(width: i32, height: i32) -> Result<Self> {
+        let mut raw: *mut VTPixelTransferSession = ptr::null_mut();
+        let status = unsafe { VTPixelTransferSession::create(None, NonNull::from(&mut raw)) };
+        let Some(raw) = NonNull::new(raw).filter(|_| status == 0) else { bail!("VTPixelTransferSessionCreate failed: {status}") };
+        let session = unsafe { CFRetained::from_raw(raw) };
+        unsafe {
+            VTSessionSetProperty(&session, kVTPixelTransferPropertyKey_RealTime, Some(CFBoolean::new(true)));
+            VTSessionSetProperty(&session, kVTPixelTransferPropertyKey_DestinationYCbCrMatrix, Some(kCVImageBufferYCbCrMatrix_ITU_R_709_2));
+        }
+        let [format, w, h] = [PIXEL_FORMAT_444V as i32, width, height].map(CFNumber::new_i32);
+        let none = CFDictionary::<CFString, CFType>::empty();
+        let attrs = unsafe {
+            CFDictionary::<CFString, CFType>::from_slices(
+                &[kCVPixelBufferPixelFormatTypeKey, kCVPixelBufferWidthKey, kCVPixelBufferHeightKey, kCVPixelBufferIOSurfacePropertiesKey],
+                &[format.as_ref(), w.as_ref(), h.as_ref(), none.as_ref()],
+            )
+        };
+        let mut raw: *mut CVPixelBufferPool = ptr::null_mut();
+        let status = unsafe { CVPixelBufferPool::create(None, None, Some(attrs.as_opaque()), NonNull::from(&mut raw)) };
+        let Some(raw) = NonNull::new(raw).filter(|_| status == 0) else { bail!("CVPixelBufferPoolCreate failed: {status}") };
+        Ok(Self { session, pool: unsafe { CFRetained::from_raw(raw) } })
+    }
+
+    fn convert(&self, image: &CVImageBuffer) -> Result<CFRetained<CVImageBuffer>> {
+        let mut raw: *mut CVPixelBuffer = ptr::null_mut();
+        let status = unsafe { CVPixelBufferPool::create_pixel_buffer(None, &self.pool, NonNull::from(&mut raw)) };
+        let Some(raw) = NonNull::new(raw).filter(|_| status == 0) else { bail!("no buffer: {status}") };
+        let full = unsafe { CFRetained::from_raw(raw) };
+        let status = unsafe { self.session.transfer_image(image, &full) };
+        if status != 0 {
+            bail!("VTPixelTransferSessionTransferImage failed: {status}");
+        }
+        Ok(full)
+    }
+}
+
 pub struct Encoder {
     session: CFRetained<VTCompressionSession>,
     hevc: bool,
-    /// HEVC 4:2:2 (sharp text): fed BGRA, so colour isn't subsampled before encoding.
-    rext: bool,
+    /// HEVC 4:4:4 (sharp text): fed BGRA, so no colour is left out before encoding.
+    full: Option<ToFull>,
     force_keyframe: Arc<AtomicBool>,
     on_frame: Arc<dyn Fn(EncodedFrame) + Send + Sync>,
     size: (i32, i32),
@@ -246,15 +300,15 @@ impl Encoder {
         fps: i32,
         bitrate: i32,
         hevc: bool,
-        rext: bool,
+        // Sharp text: colour as large as the picture (4:4:4), which 4:2:0 quarters. Takes
+        // about 15% longer to encode (`vt_time_by_picture`). Only with HEVC.
+        full: bool,
         // The picture is Display P3 (a wide-colour display), not sRGB.
         p3: bool,
         force_keyframe: Arc<AtomicBool>,
         on_frame: Arc<dyn Fn(EncodedFrame) + Send + Sync>,
     ) -> Result<Self> {
-        // Sharp text: HEVC Main 4:2:2 10 (Range Extensions) keeps full horizontal colour
-        // detail, which 4:2:0 halves. VideoToolbox has no public 4:4:4 profile.
-        let rext = rext && hevc;
+        let full = (full && hevc).then(|| ToFull::new(width, height)).transpose()?;
         let yes = CFBoolean::new(true);
         let spec_keys = unsafe {
             [
@@ -301,19 +355,20 @@ impl Encoder {
                 kVTCompressionPropertyKey_AllowFrameReordering,
                 CFBoolean::new(false),
             );
+            let main_444 = CFString::from_static_str(HEVC_MAIN_444);
             let profile_status = set(
                 kVTCompressionPropertyKey_ProfileLevel,
-                if rext {
-                    kVTProfileLevel_HEVC_Main42210_AutoLevel
+                if full.is_some() {
+                    &main_444
                 } else if hevc {
                     kVTProfileLevel_HEVC_Main_AutoLevel
                 } else {
                     kVTProfileLevel_H264_High_AutoLevel
                 },
             );
-            if rext && profile_status != 0 {
+            if full.is_some() && profile_status != 0 {
                 session.invalidate();
-                bail!("this encoder has no HEVC 4:2:2 profile ({profile_status})");
+                bail!("this encoder has no HEVC 4:4:4 profile ({profile_status})");
             }
 
             set(
@@ -345,7 +400,7 @@ impl Encoder {
         Ok(Self {
             session,
             hevc,
-            rext,
+            full,
             force_keyframe,
             on_frame,
             size: (width, height),
@@ -365,10 +420,14 @@ impl Encoder {
     /// ceiling for capture (at most `max_fps`: what the display and viewers can show).
     pub fn apply_policy(&self, bps: u32, max_fps: u32) -> u32 {
         let (fps, qp) = crate::rate::sharp_policy(bps, max_fps);
+        self.aim(bps, fps, qp);
+        fps
+    }
+
+    fn aim(&self, bps: u32, fps: u32, qp: u32) {
         self.bps.store(bps, Ordering::Relaxed);
         let ask = self.steer.lock().unwrap().policy(bps, fps, qp);
         *self.ask.lock().unwrap() = Some((ask, told_fps(fps, qp, self.size)));
-        fps
     }
 
     /// Sets how fine and how coarse the next picture may be, never the wrong way round.
@@ -389,14 +448,14 @@ impl Encoder {
         *now = (finest, coarsest);
     }
 
-    /// Capture should deliver BGRA (full colour) rather than 4:2:0, for HEVC 4:2:2.
     /// Waits for every submitted frame to come out.
     pub fn flush(&self) {
         unsafe { self.session.complete_frames(kCMTimeInvalid) };
     }
 
+    /// Capture should deliver BGRA (full colour) rather than 4:2:0, for HEVC 4:4:4.
     pub fn wants_bgra(&self) -> bool {
-        self.rext
+        self.full.is_some()
     }
 
     fn set(&self, key: &CFString, value: u32, what: &str) {
@@ -449,6 +508,22 @@ impl Encoder {
         }
         let between = self.steer.lock().unwrap().next(keyframe, refresh);
         self.allow(between);
+        let full = self.full.as_ref().map(|to| {
+            // (Labelled alike before and after: only the matrix is left to do.)
+            label(image, self.p3);
+            to.convert(image)
+        });
+        let image = match &full {
+            Some(Ok(full)) => full,
+            Some(Err(e)) => {
+                tracing::warn!("encode: to 4:4:4: {e:#}");
+                if keyframe {
+                    self.force_keyframe.store(true, Ordering::Relaxed);
+                }
+                return done();
+            }
+            None => image,
+        };
         if CVPixelBufferGetPixelFormatType(image) != kCVPixelFormatType_32BGRA {
             label(image, self.p3);
         }
@@ -537,29 +612,37 @@ impl Drop for Encoder {
     }
 }
 
-/// True when HEVC 4:2:2 (Range Extensions) hardware encoding works here (probed once).
-pub fn supports_rext() -> bool {
+/// True when HEVC 4:4:4 hardware encoding works here: probed once, by encoding a picture and
+/// reading what came out, as an encoder that can't may write 4:2:0 instead.
+pub fn supports_full_colour() -> bool {
     static SUPPORTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *SUPPORTED.get_or_init(|| {
-        let ok = supports_hevc()
-            && Encoder::new(
-                640,
-                360,
-                30,
-                1_000_000,
-                true,
-                true,
-                false,
-                Arc::new(AtomicBool::new(false)),
-                Arc::new(|_| {}),
-            )
-            .is_ok();
+        let ok = supports_hevc() && full_colour_keyframe().is_some_and(|key| crate::viewer::annexb::full_colour(&key));
         tracing::info!(
-            "HEVC 4:2:2 hardware encoding: {}",
+            "HEVC 4:4:4 hardware encoding: {}",
             if ok { "available" } else { "unavailable" }
         );
         ok
     })
+}
+
+/// A small picture as this Mac encodes it for sharp text.
+pub fn full_colour_keyframe() -> Option<Vec<u8>> {
+    let (w, h) = (640, 360);
+    let out = Arc::new(std::sync::Mutex::new(None));
+    let o = out.clone();
+    let force = Arc::new(AtomicBool::new(true));
+    let encoder = Encoder::new(w, h, 30, 1_000_000, true, true, false, force, Arc::new(move |f: EncodedFrame| {
+        o.lock().unwrap().get_or_insert(f.data);
+    }))
+    .inspect_err(|e| tracing::debug!("HEVC 4:4:4: {e:#}"))
+    .ok()?;
+    let mut raw: *mut CVPixelBuffer = ptr::null_mut();
+    unsafe { CVPixelBufferCreate(None, w as usize, h as usize, kCVPixelFormatType_32BGRA, None, NonNull::from(&mut raw)) };
+    let image = unsafe { CFRetained::from_raw(NonNull::new(raw)?) };
+    encoder.encode(&image, unsafe { CMTime::new(1, 1_000_000) }, 1, false);
+    encoder.flush();
+    out.lock().unwrap().take()
 }
 
 /// True when HEVC hardware encoding works here (probed once, with a tiny session).
@@ -848,12 +931,14 @@ mod tests {
     }
 
     /// How long a picture takes in the encoder, by what it's given: 4:2:0 labelled BT.709 (as
-    /// ScreenCaptureKit labels all of it), 4:2:0 labelled as it is, and BGRA. Hardware only,
+    /// ScreenCaptureKit labels all of it), 4:2:0 labelled as it is, BGRA, and BGRA for 4:4:4,
+    /// its conversion included. Hardware only,
     /// no screen capture: `cargo test -p glass-host vt_time_by_picture -- --ignored --nocapture`
     ///
-    /// Measured on an M4 Max, median ms, H.264 and HEVC: at 2560×1440 10.4 and 11.3 labelled
+    /// Measured on an M3 Max, median ms, H.264 and HEVC: at 2560×1440 10.4 and 11.3 labelled
     /// BT.709, 8.6 and 9.6 as it is, 10.0 and 11.1 from BGRA; at 3840×2160 21.6 and 26.9, 18.1 and
-    /// 20.0, 21.4 and 30.8. (More with something else at the encoder: once 100 for 20.)
+    /// 20.0, 21.4 and 30.8. In a later run HEVC 4:4:4 took 11.1 where 4:2:0 took 9.5, and 23.0 where
+    /// it took 19.9. (More with something else at the encoder: once 100 for 20.)
     #[test]
     #[ignore = "real VideoToolbox: run by hand"]
     fn vt_time_by_picture() {
@@ -862,10 +947,10 @@ mod tests {
         let now = std::time::Instant::now();
         let us = move || now.elapsed().as_micros() as u64;
         #[derive(Clone, Copy, Debug, PartialEq)]
-        enum Given { Bt709, AsItIs, Bgra, BgraTo422 }
+        enum Given { Bt709, AsItIs, Bgra, BgraTo444 }
         for (w, h, fps) in [(2560usize, 1440usize, 120u64), (2560, 1440, 60), (3840, 2160, 60)] {
-            for (hevc, given) in [(false, Given::Bt709), (false, Given::AsItIs), (false, Given::Bgra), (true, Given::Bt709), (true, Given::AsItIs), (true, Given::Bgra), (true, Given::BgraTo422)] {
-                let pictures: Vec<_> = (0..8).map(|i| if matches!(given, Given::Bgra | Given::BgraTo422) { bgra_picture(w, h, i * 6) } else { test_picture(w, h, i * 6) }).collect();
+            for (hevc, given) in [(false, Given::Bt709), (false, Given::AsItIs), (false, Given::Bgra), (true, Given::Bt709), (true, Given::AsItIs), (true, Given::Bgra), (true, Given::BgraTo444)] {
+                let pictures: Vec<_> = (0..8).map(|i| if matches!(given, Given::Bgra | Given::BgraTo444) { bgra_picture(w, h, i * 6) } else { test_picture(w, h, i * 6) }).collect();
                 for p in &pictures {
                     if given == Given::Bt709 {
                         unsafe {
@@ -880,7 +965,7 @@ mod tests {
                 let took = Arc::new(Mutex::new(Vec::<u64>::new()));
                 let t = took.clone();
                 let enc = Encoder::new(
-                    w as i32, h as i32, fps as i32, 40_000_000, hevc, given == Given::BgraTo422, true,
+                    w as i32, h as i32, fps as i32, 40_000_000, hevc, given == Given::BgraTo444, true,
                     Arc::new(AtomicBool::new(true)),
                     Arc::new(move |f: EncodedFrame| t.lock().unwrap().push(us() - f.capture_us)),
                 )
@@ -909,7 +994,7 @@ mod tests {
         }
     }
 
-    /// The luma of `test_picture`, as BGRA.
+    /// The luma of `test_picture`, as BGRA, its words in colours.
     fn bgra_picture(w: usize, h: usize, scroll: usize) -> CFRetained<CVImageBuffer> {
         use objc2_core_video::*;
         let from = test_picture(w, h, scroll);
@@ -927,7 +1012,9 @@ mod tests {
         for row in 0..h {
             for x in 0..w {
                 let v = unsafe { *y.add(row * ys + x) } as u32;
-                unsafe { (to.add(row * ts + x * 4) as *mut u32).write_unaligned(0xff00_0000 | v * 0x0001_0101) };
+                let word = (x / 63 + (row + scroll) / 24 * 3) % 5;
+                let px = if v < 128 { [0x1f1f1f, 0xaf00db, 0x0451a5, 0xa31515, 0x098658][word] } else { v * 0x0001_0101 };
+                unsafe { (to.add(row * ts + x * 4) as *mut u32).write_unaligned(0xff00_0000 | px) };
             }
         }
         unsafe {
@@ -941,7 +1028,7 @@ mod tests {
     /// keyframe. Hardware only, and no screen capture:
     /// `cargo test -p glass-host vt_at_low_bitrates -- --ignored --nocapture`
     ///
-    /// Measured on a Mac with an M4 Max (H.264, low-latency rate control):
+    /// Measured on a Mac with an M3 Max (H.264, low-latency rate control):
     /// - `DataRateLimits` changed nothing, byte for byte, at any setting tried: two times
     ///   the rate over 1 s, half the rate over 1 s, the rate over 100 ms, 1.5 times over
     ///   33 ms. Only `AverageBitRate` and the QP it's allowed steer this encoder.
@@ -952,29 +1039,34 @@ mod tests {
     ///   over and over: no picture at all.
     /// - A tight cap at a low rate is what makes frames huge: at 1 Mbps with a cap of 28, 4 of 30
     ///   came out, up to 200 KB each.
+    ///
+    /// The last ones are sharp text's, words in colours. At 40, 20 and 6 Mbps came out, of 360,
+    /// 180 and 90 pictures: 181 to 183, 164 to 166 and 88 in H.264; 358, 178 and 88 in HEVC 4:4:4.
     #[test]
     #[ignore = "real VideoToolbox: run by hand"]
     fn vt_at_low_bitrates() {
         use std::sync::Mutex;
         println!("size bps fps qp | keyframe bytes | others out/given/captured, the biggest and the 90% (ms of the link) | kbps");
-        for (size, all) in [
-            ((2560, 1440), [(20_000_000u32, 120u32), (12_000_000, 60), (6_000_000, 45), (2_400_000, 15), (1_000_000, 10), (300_000, 10)].as_slice()),
-            ((3024, 1964), &[(20_000_000, 120), (10_000_000, 120), (4_000_000, 30)]),
-            ((4096, 2304), &[(12_000_000, 60), (4_000_000, 30), (1_500_000, 15)]),
+        for (size, sharp, full, all) in [
+            ((2560, 1440), false, false, [(20_000_000u32, 120u32), (12_000_000, 60), (6_000_000, 45), (2_400_000, 15), (1_000_000, 10), (300_000, 10)].as_slice()),
+            ((3024, 1964), false, false, &[(20_000_000, 120), (10_000_000, 120), (4_000_000, 30)]),
+            ((4096, 2304), false, false, &[(12_000_000, 60), (4_000_000, 30), (1_500_000, 15)]),
+            ((2560, 1440), true, false, &[(40_000_000, 120), (20_000_000, 60), (6_000_000, 30)]),
+            ((2560, 1440), true, true, &[(40_000_000, 120), (20_000_000, 60), (6_000_000, 30)]),
         ] {
             let (w, h): (i32, i32) = size;
+            let pictures: Vec<_> = (0..12).map(|i| if sharp { bgra_picture(w as usize, h as usize, i * 6) } else { test_picture(w as usize, h as usize, i * 6) }).collect();
             for &(bps, fps) in all {
-                let qp = crate::rate::policy(bps, false, fps).1;
+                let qp = crate::rate::policy(bps, sharp, fps).1;
                 let out = Arc::new(Mutex::new(Vec::<(bool, usize)>::new()));
                 let o = out.clone();
                 let enc = Encoder::new(
-                    w, h, 60, bps as i32, false, false, false,
+                    w, h, 60, bps as i32, full, full, false,
                     Arc::new(AtomicBool::new(true)),
                     Arc::new(move |f: EncodedFrame| o.lock().unwrap().push((f.keyframe, f.data.len()))),
                 )
                 .unwrap();
-                enc.apply_policy(bps, fps);
-                let pictures: Vec<_> = (0..12).map(|i| test_picture(w as usize, h as usize, i * 6)).collect();
+                enc.aim(bps, fps, qp);
                 let busy = Arc::new(AtomicBool::new(false));
                 let (total, mut asked) = (fps * 3, 0);
                 let start = std::time::Instant::now();
@@ -997,7 +1089,8 @@ mod tests {
                 others.sort();
                 let ms = |bytes: Option<&usize>| *bytes.unwrap_or(&0) as f64 * 8000.0 / bps as f64;
                 println!(
-                    "{w}x{h} {bps} {fps} {qp} | {keys:?} | {}/{asked}/{total}, {:.0} ms, {:.0} ms | {}",
+                    "{w}x{h}{} {bps} {fps} {qp} | {keys:?} | {}/{asked}/{total}, {:.0} ms, {:.0} ms | {}",
+                    if full { " 4:4:4" } else if sharp { " sharp" } else { "" },
                     others.len(),
                     ms(others.last()),
                     ms(others.get(others.len() * 9 / 10)),

@@ -1,5 +1,5 @@
-//! Lossless refresh, the 4:4:4 half of sharp text. Video is 4:2:0 (4:2:2 at best on
-//! macOS), so coloured text and thin lines are never quite exact. Once a screen has been
+//! Lossless refresh, the exact half of sharp text. Video is 4:2:0 (4:4:4 at best, from a Mac) and
+//! coarser than the screen, so coloured text and thin lines are never quite exact. Once one has been
 //! still for a moment, a viewer with sharp text on also gets the picture itself, as a PNG:
 //! full colour, every pixel exact. After the first whole picture only the part that changed
 //! since the last one is sent. The viewer keeps it on top until the screen really changes

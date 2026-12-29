@@ -168,7 +168,7 @@ self.onmessage = async ({ data }) => {
     setDecoderStep(data.decoderStep ?? 0);
     if (data.bench) bench = new BenchProbe();
     await probeDecoders(log, undefined, data.decoder ?? null);
-    codecs = await probeCodecs();
+    codecs = await probeCodecs(data.fullColour, (is) => self.postMessage({ type: 'fullColour', is }));
     // Opus system audio (~100 kbps instead of 1.5 Mbps of PCM) where WebCodecs decodes it;
     // without AudioDecoder (Safari < 26) the host keeps sending PCM.
     if (await decodesOpus()) codecs.push('opus');

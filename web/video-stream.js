@@ -2,6 +2,7 @@
 // The worker owns one per streamed display.
 
 import { fletcher16, FLAG_HEVC, FLAG_KEYFRAME, FLAG_REFRESH, PARITY_HEADER_LEN, VIDEO_HEADER_LEN } from './proto.js';
+import { HEVC_444 } from './hevc-444.js';
 import { closeAll } from './lossless-parts.js';
 
 const KEYFRAME_RETRY_MS = 250;
@@ -63,21 +64,58 @@ export async function probeDecoders(log, codec = 'avc1.640033', forced = null) {
 
 // HEVC Main, level 4.1: if this decodes in hardware, the host may send HEVC.
 const HEVC_PROBE = 'hvc1.1.6.L123.B0';
-// HEVC Range Extensions, Main 4:2:2 10 (profile 4; max 12/10-bit, max 4:2:2, lower bit rate).
-export const HEVC_REXT_PROBE = 'hvc1.4.10.L123.9D.08';
+// How long a picture may take to come out for `fullColour`: nobody waits longer to connect.
+const FULL_PROBE_MS = 1000;
 
-/** The codecs to offer the host in hello: always H.264, HEVC where it's hardware-decoded. */
-export async function probeCodecs() {
+/**
+ * The codecs to offer the host in hello: always H.264, HEVC where it's hardware-decoded.
+ * `known`: what an earlier session here heard from `found` (`fullColour` takes a moment).
+ */
+export async function probeCodecs(known, found) {
   const codecs = ['h264'];
   if (typeof VideoDecoder === 'undefined') return codecs;
   const { supported } = await VideoDecoder.isConfigSupported({ codec: HEVC_PROBE, hardwareAcceleration: 'prefer-hardware' }).catch(() => ({}));
-  if (supported) codecs.push('hevc');
-  // HEVC Main 4:2:2 10 (Range Extensions), what the host sends for sharp text.
-  if (supported) {
-    const rext = await VideoDecoder.isConfigSupported({ codec: HEVC_REXT_PROBE, hardwareAcceleration: 'prefer-hardware' }).catch(() => ({}));
-    if (rext.supported) codecs.push('hevc-rext');
-  }
+  if (!supported) return codecs;
+  codecs.push('hevc');
+  // What a Mac sends for sharp text: colour as large as the picture (4:4:4).
+  const full = known ?? (await fullColour());
+  if (full && !known) found?.(full);
+  if (full === 'decodes' || full === 'draws') codecs.push('hevc-444');
+  if (full === 'draws') codecs.push('draws-444');
   return codecs;
+}
+
+/**
+ * What HEVC 4:4:4 comes to here, in hardware: it 'draws', it only 'decodes' (Safari: to pictures
+ * with a quarter of the colour), or 'no'. Not what the browser says of itself: one is decoded.
+ */
+async function fullColour() {
+  const data = Uint8Array.from(atob(HEVC_444), (c) => c.charCodeAt(0));
+  const config = { codec: hevcCodec(findNal(data, HEVC_SPS, true)), hardwareAcceleration: 'prefer-hardware', optimizeForLatency: true };
+  const { supported } = await VideoDecoder.isConfigSupported(config).catch(() => ({}));
+  if (!supported) return 'no';
+  let decoder;
+  let timer;
+  try {
+    return await new Promise((resolve) => {
+      timer = setTimeout(resolve, FULL_PROBE_MS); // (not known, then)
+      decoder = new VideoDecoder({
+        output: (f) => {
+          resolve(['NV12', 'I420'].includes(f.format) ? 'decodes' : 'draws');
+          f.close();
+        },
+        error: () => resolve('no'),
+      });
+      decoder.configure(config);
+      decoder.decode(new EncodedVideoChunk({ type: 'key', timestamp: 0, data }));
+      decoder.flush().then(() => resolve('no'), () => resolve('no'));
+    });
+  } catch {
+    return 'no';
+  } finally {
+    clearTimeout(timer);
+    try { decoder?.close(); } catch {}
+  }
 }
 
 /** Restores a fallback found in an earlier session (remembered per device by main.js). */

@@ -14,6 +14,7 @@ use super::audio::{AudioPackets, Packetizer};
 use super::capture::{self, Capture, Display, DisplayInfo, Gate, Source, Window};
 use super::encode::{EncodedFrame, Encoder};
 pub use crate::media::Layout;
+use crate::codec::Codec;
 use crate::media::VideoSource;
 
 /// H.264 level 5.2 caps a frame at 36864 macroblocks (e.g. 4096x2304); HEVC (level 6.2)
@@ -30,12 +31,18 @@ pub struct VideoConfig {
 /// What a stream's encoder and capture run with; a change needs a restart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Pipeline {
-    hevc: bool,
-    /// HEVC 4:2:2 (only with HEVC).
-    rext: bool,
+    codec: Codec,
     /// Every picture in BGRA for lossless refreshes: only where macOS can't take one of its own
     /// of a still screen (`capture::takes_shots`).
     full_colour: bool,
+}
+
+fn said(codec: Codec) -> &'static str {
+    match codec {
+        Codec { full: true, .. } => "HEVC 4:4:4",
+        Codec { hevc: true, .. } => "HEVC",
+        _ => "H.264",
+    }
 }
 
 /// What to stream: one display (main when `None`) or every display.
@@ -138,10 +145,8 @@ pub struct Video {
     bitrate: std::sync::atomic::AtomicU32,
     /// Per stream: the width viewers need (`None` = native), from dynamic resolution.
     target_widths: Mutex<Vec<Option<u32>>>,
-    /// Encode in HEVC rather than H.264 (crate::codec decides).
-    hevc: AtomicBool,
-    /// HEVC 4:2:2 for sharp text (crate::sharp decides; only while HEVC is on).
-    rext: AtomicBool,
+    /// What to encode in (crate::codec decides).
+    codec: Mutex<Codec>,
     /// Have a still screen's exact pixels for lossless refreshes (sharp text).
     full_colour: AtomicBool,
     /// The frame rate viewers want (crate::refresh): 60, or up to 120 for fast screens.
@@ -200,8 +205,7 @@ impl Video {
             streams: Mutex::new(Vec::new()),
             bitrate,
             target_widths: Mutex::new(Vec::new()),
-            hevc: AtomicBool::new(false),
-            rext: AtomicBool::new(false),
+            codec: Default::default(),
             full_colour: AtomicBool::new(false),
             max_fps: std::sync::atomic::AtomicU32::new(crate::refresh::DEFAULT),
             cursor: AtomicBool::new(true),
@@ -407,10 +411,8 @@ impl Video {
 
     /// What streams should be running now.
     fn wanted_pipeline(&self) -> Pipeline {
-        let hevc = self.hevc.load(Ordering::Relaxed);
         Pipeline {
-            hevc,
-            rext: hevc && self.rext.load(Ordering::Relaxed),
+            codec: *self.codec.lock().unwrap(),
             full_colour: self.full_colour.load(Ordering::Relaxed) && !capture::takes_shots(),
         }
     }
@@ -424,7 +426,7 @@ impl Video {
     fn out_of_date(&self, s: &Stream, index: usize) -> bool {
         let want = self.wanted_pipeline();
         !s.capture.user_stopped()
-            && (s.pipeline != want || !same_width(s.width, self.encoded_size(&s.display, index, want.hevc).0))
+            && (s.pipeline != want || !same_width(s.width, self.encoded_size(&s.display, index, want.codec.hevc).0))
     }
 
     fn start(
@@ -435,8 +437,8 @@ impl Video {
     ) -> Result<Stream> {
         let info = target.info();
         let pipeline = self.wanted_pipeline();
-        let Pipeline { hevc, rext, full_colour } = pipeline;
-        let (width, height) = self.encoded_size(&info, index as usize, hevc);
+        let Pipeline { codec, full_colour } = pipeline;
+        let (width, height) = self.encoded_size(&info, index as usize, codec.hevc);
 
         // The display's own refresh (120 Hz ProMotion, a 144 Hz monitor…), within --fps; a
         // window follows the main display.
@@ -457,8 +459,8 @@ impl Video {
             height as i32,
             fps as i32,
             self.config.bitrate,
-            hevc,
-            rext,
+            codec.hevc,
+            codec.full,
             p3,
             keyframe.clone(),
             Arc::new(move |frame| {
@@ -500,13 +502,7 @@ impl Video {
             "stream {index}: {} {id} at {width}x{height} @ {fps}fps (display {refresh} Hz{}, {})",
             if window { "window" } else { "display" },
             if p3 { ", Display P3" } else { "" },
-            if rext {
-                "HEVC 4:2:2"
-            } else if hevc {
-                "HEVC"
-            } else {
-                "H.264"
-            }
+            said(codec)
         );
         Ok(Stream {
             capture,
@@ -576,11 +572,6 @@ impl Video {
         self.rebalance();
     }
 
-    /// Whether every stream runs with `running`, so what's asked for is what's in use.
-    fn all_running(&self, running: impl Fn(&Pipeline) -> bool) -> bool {
-        self.streams.lock().unwrap().iter().filter(|s| !s.capture.user_stopped()).all(|s| running(&s.pipeline))
-    }
-
     pub fn displays(&self) -> Result<Vec<DisplayInfo>> {
         let list = match capture::list_displays() {
             Ok(list) => list,
@@ -636,8 +627,8 @@ impl VideoSource for Video {
     fn supports_hevc(&self) -> bool {
         super::encode::supports_hevc()
     }
-    fn supports_rext(&self) -> bool {
-        super::encode::supports_rext()
+    fn supports_full_colour(&self) -> bool {
+        super::encode::supports_full_colour()
     }
     fn supports_lossless(&self) -> bool {
         true
@@ -709,27 +700,18 @@ impl VideoSource for Video {
         let streams = self.streams.lock().unwrap();
         streams.get(stream as usize)?.capture.read_bgra()
     }
-    /// Sharp text: HEVC 4:2:2 instead of 4:2:0 (applies while HEVC is on).
-    fn set_rext(&self, on: bool) -> bool {
-        let on = on && super::encode::supports_rext();
-        self.rext.store(on, Ordering::Relaxed);
-        if self.reconcile("chroma") > 0 {
-            info!("video chroma: {}", if on { "4:2:2" } else { "4:2:0" });
-            self.rebalance();
-        }
-        on && self.hevc.load(Ordering::Relaxed) && self.all_running(|p| p.rext)
-    }
     /// Restarts every stream in the new codec (each starts on a keyframe).
-    fn set_hevc(&self, hevc: bool) -> bool {
-        let hevc = hevc && super::encode::supports_hevc();
-        self.hevc.store(hevc, Ordering::Relaxed);
+    fn set_codec(&self, codec: Codec) -> Codec {
+        *self.codec.lock().unwrap() = codec;
         if self.reconcile("codec") > 0 {
-            info!("video codec: {}", if hevc { "HEVC" } else { "H.264" });
+            info!("video codec: {}", said(codec));
             self.rebalance();
         }
-        // What's in use: a stream that couldn't restart is still on the other one until `heal`
+        // What's in use: a stream that couldn't restart is still on another one until `heal`
         // gets it there.
-        if self.all_running(|p| p.hevc == hevc) { hevc } else { !hevc }
+        let streams = self.streams.lock().unwrap();
+        let other = streams.iter().filter(|s| !s.capture.user_stopped()).map(|s| s.pipeline.codec).find(|c| *c != codec);
+        other.unwrap_or(codec)
     }
     fn supports_windows(&self) -> bool {
         true

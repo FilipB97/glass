@@ -3,7 +3,7 @@
 //! what was sent: which part moves, and what a key looks like, they learn from what earlier ones did. Nothing is
 //! kept but in memory, and a key's look is learned anew in each place, so a password's letters are dots here too.
 
-mod buffer;
+pub mod buffer;
 mod roll;
 mod typed;
 
@@ -13,7 +13,7 @@ use glass_proto::{InputEvent, MAX_STREAMS};
 
 use super::decode::Picture;
 use super::keys;
-use buffer::Pool;
+use buffer::Copies;
 use roll::Roll;
 use typed::{Does, Typed};
 
@@ -23,7 +23,7 @@ type Ms = f64;
 /// Luma, and the two of the colour (BT.709's Cb and Cr).
 type Colour = [u8; 3];
 
-/// A picture as the decoder gives it: 4:2:0, in two planes.
+/// A picture as the decoder gives it, in two planes.
 pub struct Pic<'a> {
     pub w: usize,
     pub h: usize,
@@ -31,6 +31,8 @@ pub struct Pic<'a> {
     y_stride: usize,
     uv: &'a [u8],
     uv_stride: usize,
+    /// Its colour is as large as it is (4:4:4), not half as wide and high (4:2:0).
+    full: bool,
 }
 
 impl Pic<'_> {
@@ -44,7 +46,8 @@ impl Pic<'_> {
     }
 
     fn at(&self, x: usize, y: usize) -> Colour {
-        let uv = &self.uv[y / 2 * self.uv_stride + x / 2 * 2..][..2];
+        let (cx, cy) = if self.full { (x, y) } else { (x / 2, y / 2) };
+        let uv = &self.uv[cy * self.uv_stride + cx * 2..][..2];
         [self.luma(x, y), uv[0], uv[1]]
     }
 }
@@ -57,13 +60,17 @@ pub struct Out<'a> {
     y_stride: usize,
     uv: &'a mut [u8],
     uv_stride: usize,
+    /// As the picture it's a copy of.
+    full: bool,
 }
 
 impl Out<'_> {
     /// Row `from` of `p` to row `to`, between `x0` and `x1` (even).
     fn copy(&mut self, p: &Pic, from: usize, to: usize, x0: usize, x1: usize) {
         self.y[to * self.y_stride..][x0..x1].copy_from_slice(&p.row(from)[x0..x1]);
-        if to.is_multiple_of(2) {
+        if self.full {
+            self.uv[to * self.uv_stride..][x0 * 2..x1 * 2].copy_from_slice(&p.uv[from * p.uv_stride..][x0 * 2..x1 * 2]);
+        } else if to.is_multiple_of(2) {
             // A row of colour is two of the picture: by an odd distance it's between two.
             let last = (p.h - 1) / 2;
             let row = |y: usize| &p.uv[y.min(last) * p.uv_stride..][x0..x1];
@@ -84,22 +91,31 @@ impl Out<'_> {
             if x0 < x1 {
                 self.y[y * self.y_stride..][x0..x1].fill(c[0]);
             }
-            for x in (x0..x1).filter(|x| y.is_multiple_of(2) && x.is_multiple_of(2)) {
-                self.uv[y / 2 * self.uv_stride + x..][..2].copy_from_slice(&c[1..]);
+            for x in x0..x1 {
+                self.colour(x, y, c);
             }
         }
     }
 
     /// `px`, `w` to a row, at `x`, `y`.
     fn put(&mut self, x: usize, y: usize, w: usize, px: &[Colour]) {
-        for (v, row) in px.chunks_exact(w).enumerate().take_while(|(v, _)| y + v < self.h) {
-            for (u, c) in row.iter().enumerate().take_while(|(u, _)| x + u < self.w) {
+        let (wide, high) = (self.w.saturating_sub(x), self.h.saturating_sub(y));
+        for (v, row) in px.chunks_exact(w).enumerate().take(high) {
+            for (u, c) in row.iter().enumerate().take(wide) {
                 self.y[(y + v) * self.y_stride + x + u] = c[0];
-                if (y + v).is_multiple_of(2) && (x + u).is_multiple_of(2) {
-                    self.uv[(y + v) / 2 * self.uv_stride + x + u..][..2].copy_from_slice(&c[1..]);
-                }
+                self.colour(x + u, y + v, *c);
             }
         }
+    }
+
+    /// The colour there. (Of four pixels that share one, it's the first's.)
+    fn colour(&mut self, x: usize, y: usize, c: Colour) {
+        let at = match self.full {
+            true => y * self.uv_stride + x * 2,
+            false if y.is_multiple_of(2) && x.is_multiple_of(2) => y / 2 * self.uv_stride + x,
+            false => return,
+        };
+        self.uv[at..][..2].copy_from_slice(&c[1..]);
     }
 }
 
@@ -172,7 +188,7 @@ struct One {
     /// Something was sent.
     last: Option<Ms>,
     shown: Option<Shown>,
-    pool: Option<Pool>,
+    copies: Copies,
 }
 
 pub struct Ahead {
@@ -292,7 +308,7 @@ impl Ahead {
         }
         if one.shown.as_ref().is_none_or(|s| s.of != of) {
             let (roll, typed) = (&one.roll, &one.typed);
-            one.shown = Pool::copy(&mut one.pool, picture, |p, out| if off != 0 { roll.draw(p, off, out) } else { typed.draw(p, out) }).map(|copy| {
+            one.shown = one.copies.copy(picture, |p, out| if off != 0 { roll.draw(p, off, out) } else { typed.draw(p, out) }).map(|copy| {
                 let [l, t, r, b] = if off != 0 { roll.part() } else { typed.part() };
                 let (w, h) = picture.size();
                 Shown { of, picture: copy, part: [l as f32 / w as f32, t as f32 / h as f32, r as f32 / w as f32, b as f32 / h as f32] }

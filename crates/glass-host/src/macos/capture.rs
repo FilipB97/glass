@@ -29,7 +29,7 @@ pub use crate::media::{DisplayInfo, WindowInfo};
 
 /// kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange ('420v'), the encoder's native input.
 const PIXEL_FORMAT_420V: u32 = u32::from_be_bytes(*b"420v");
-/// kCVPixelFormatType_32BGRA: full colour, for the HEVC 4:2:2 sharp-text encoder.
+/// kCVPixelFormatType_32BGRA: full colour, for the HEVC 4:4:4 sharp-text encoder.
 const PIXEL_FORMAT_BGRA: u32 = u32::from_be_bytes(*b"BGRA");
 
 /// The most recent captured frame, kept so a keyframe can be produced on demand: a static

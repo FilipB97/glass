@@ -1487,12 +1487,17 @@ async fn control(
     let _viewport = ViewportGuard(viewport_id, ctx.shared.clone());
     // 60 fps until the viewer says its screen is faster.
     crate::refresh::set(viewport_id, Some(crate::refresh::DEFAULT));
+    let decodes = |codec: &str| codecs.iter().any(|c| c == codec);
     let _codec = crate::codec::joined(
         session_id,
-        codecs.iter().any(|c| c == "hevc"),
-        ctx.relayed.as_ref().is_some_and(|r| r.rtp_video),
+        crate::codec::Viewer {
+            // (Older viewers say "hevc-rext": 4:2:2, which VideoToolbox never wrote.)
+            can: crate::codec::Codec { hevc: decodes("hevc"), full: decodes("hevc-444") },
+            draws_full: decodes("draws-444"),
+            rtp: ctx.relayed.as_ref().is_some_and(|r| r.rtp_video),
+        },
     );
-    let _sharp = crate::sharp::joined(session_id, codecs.iter().any(|c| c == "hevc-rext"));
+    let _sharp = crate::sharp::joined(session_id);
     // System audio as Opus where the viewer decodes it (WebCodecs); PCM otherwise (Safari < 26).
     ctx.audio.set_opus(codecs.iter().any(|c| c == "opus"));
     ctx.nack_on.store(codecs.iter().any(|c| c == "nack"), Ordering::Relaxed);

@@ -62,6 +62,52 @@ pub fn to_length_prefixed(data: &[u8], hevc: bool) -> Vec<u8> {
     out
 }
 
+/// Whether an HEVC keyframe's colour is as large as its picture (4:4:4), by its SPS.
+pub fn full_colour(keyframe: &[u8]) -> bool {
+    parameter_sets(keyframe, true).is_some_and(|sets| chroma_format(sets[1]) == Some(3))
+}
+
+/// `chroma_format_idc` of an HEVC SPS: 1 is 4:2:0, 2 is 4:2:2, 3 is 4:4:4 (H.265, 7.3.2.2.1).
+fn chroma_format(sps: &[u8]) -> Option<u32> {
+    // Two bytes of header; a 3 after two zeros is only there to keep start codes out.
+    let mut data = Vec::with_capacity(sps.len());
+    for &b in sps.get(2..)? {
+        if !(b == 3 && data.ends_with(&[0, 0])) {
+            data.push(b);
+        }
+    }
+    let mut at = 0;
+    let mut bits = |n: usize| {
+        (0..n).try_fold(0u32, |v, _| {
+            let bit = data.get(at / 8)? >> (7 - at % 8) & 1;
+            at += 1;
+            Some(v << 1 | bit as u32)
+        })
+    };
+    const PROFILE: usize = 88;
+    const LEVEL: usize = 8;
+    bits(4)?;
+    let layers = bits(3)? as usize;
+    bits(1)?;
+    let skip = |bits: &mut dyn FnMut(usize) -> Option<u32>, n: usize| (0..n).try_for_each(|_| bits(1).map(drop));
+    skip(&mut bits, PROFILE + LEVEL)?;
+    // Which of the layers below say their own profile and level.
+    let says = (0..if layers > 0 { 8 } else { 0 }).map(|_| Some((bits(1)? == 1, bits(1)? == 1))).collect::<Option<Vec<_>>>()?;
+    for (profile, level) in says.into_iter().take(layers) {
+        skip(&mut bits, if profile { PROFILE } else { 0 } + if level { LEVEL } else { 0 })?;
+    }
+    let mut number = || {
+        let zeros = (0..32).find_map(|n| match bits(1) {
+            Some(0) => None,
+            Some(_) => Some(Some(n)),
+            None => Some(None),
+        })??;
+        Some((1u32 << zeros) - 1 + bits(zeros)?)
+    };
+    number()?; // which SPS it is
+    number()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -85,6 +131,18 @@ mod tests {
         assert_eq!(to_length_prefixed(H264_KEY, false), [0, 0, 0, 5, 0x65, 0x88, 0x80, 0, 0]);
         // A delta has no parameter sets.
         assert!(parameter_sets(&[0, 0, 0, 1, 0x41, 1], false).is_none());
+    }
+
+    #[test]
+    fn knows_full_colour() {
+        assert!(!full_colour(include_bytes!("testdata/hevc-main.bin")));
+        assert!(full_colour(include_bytes!("testdata/hevc-444.bin")));
+        assert!(!full_colour(H264_KEY));
+        // Cut short anywhere, it's only not known.
+        let key = include_bytes!("testdata/hevc-444.bin");
+        let sps = parameter_sets(key, true).unwrap()[1];
+        assert_eq!(chroma_format(sps), Some(3));
+        assert!((0..sps.len()).all(|n| matches!(chroma_format(&sps[..n]), None | Some(3))));
     }
 
     #[test]

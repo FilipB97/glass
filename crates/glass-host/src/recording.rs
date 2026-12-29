@@ -10,7 +10,8 @@
 //! The file starts at the first keyframe (one is requested). When the picture size
 //! changes (dynamic resolution, a new display), the encoder starts over with a new SPS;
 //! that file is finished and the recording continues in a new one ("… part 2.mp4").
-//! HEVC frames aren't recorded (H.264 only); they're skipped with a warning.
+//! HEVC frames aren't recorded (H.264 only); they're skipped with a warning. Sharp text doesn't
+//! turn HEVC on while one runs (`codec`).
 
 use std::fs::File;
 use std::io::{BufWriter, Seek, SeekFrom, Write};
@@ -86,6 +87,7 @@ pub fn start_in(dir: &Path, who: &str, stopped: impl FnOnce(PathBuf, String) + S
     let path = recorder.first.clone();
     // Before the first keyframe is asked for, so the recording starts with the pointer in.
     recorder._cursor = Some(crate::cursor::bake());
+    recorder._codec = Some(crate::codec::recorded());
     let state = Arc::new(Mutex::new(Some(recorder)));
     let mut frames = shared.frames.subscribe();
     let capture = crate::media::hold_capture(shared.video.clone());
@@ -137,6 +139,8 @@ struct Recorder {
     made: Arc<Mutex<Made>>,
     /// The file records the video as sent: the pointer has to be in it for as long as this is.
     _cursor: Option<crate::cursor::Bake>,
+    /// Sharp text leaves it in H.264 meanwhile.
+    _codec: Option<crate::codec::Recorded>,
 }
 
 /// One display's files.
@@ -153,7 +157,7 @@ impl Recorder {
         let base = format!("Glass {} {}", local_stamp(), sanitize(who));
         let first = crate::control::unique_path(dir, &format!("{base}.mp4"));
         let made = Arc::new(Mutex::new(Made::default()));
-        let r = Recorder { dir: dir.to_path_buf(), base, first, tracks: Default::default(), warned_hevc: false, made: made.clone(), _cursor: None };
+        let r = Recorder { dir: dir.to_path_buf(), base, first, tracks: Default::default(), warned_hevc: false, made: made.clone(), _cursor: None, _codec: None };
         (r, made)
     }
 

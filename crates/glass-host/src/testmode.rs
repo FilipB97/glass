@@ -313,9 +313,103 @@ impl TestVideo {
     }
 }
 
+/// `GLASS_TEST_HEVC=1` on a Mac: HEVC comes from its real encoder, so sharp text is 4:4:4. There's
+/// something on the displays to tell it by then (`fine_lines`).
+#[cfg(target_os = "macos")]
+mod hevc {
+    use super::*;
+    use crate::codec::Codec;
+    use crate::platform::encode::Encoder;
+    use objc2_core_foundation::CFRetained;
+    use objc2_core_video::*;
+
+    pub static CODEC: Mutex<Codec> = Mutex::new(Codec { hevc: false, full: false });
+
+    pub fn on() -> bool {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| std::env::var("GLASS_TEST_HEVC").as_deref() == Ok("1"))
+    }
+
+    /// One display's.
+    #[derive(Default)]
+    pub struct Real(Option<(Codec, u32, Encoder)>);
+
+    impl Real {
+        /// Whether it takes this one: H.264 it leaves alone.
+        pub fn encode(&mut self, frame: &Frame, fps: u32, (at, refresh): (u64, bool), force: &Arc<AtomicBool>, slot: &Arc<AtomicI32>, frames: &broadcast::Sender<Arc<EncodedFrame>>) -> bool {
+            let codec = *CODEC.lock().unwrap();
+            if !codec.hevc {
+                self.0 = None;
+                return false;
+            }
+            let bps = BITRATE.load(Ordering::Relaxed);
+            if self.0.as_ref().is_none_or(|(c, f, _)| (*c, *f) != (codec, fps)) {
+                force.store(true, Ordering::Relaxed);
+                let (slot, frames) = (slot.clone(), frames.clone());
+                let out = Arc::new(move |f: EncodedFrame| {
+                    if let Ok(stream) = slot.load(Ordering::Relaxed).try_into() {
+                        let _ = frames.send(Arc::new(EncodedFrame { stream, ..f }));
+                    }
+                });
+                let (w, h) = (frame.width as i32, frame.height as i32);
+                let encoder = Encoder::new(w, h, fps as i32, bps as i32, codec.hevc, codec.full, false, force.clone(), out).expect("this Mac's encoder");
+                self.0 = Some((codec, fps, encoder));
+            }
+            let (_, _, encoder) = self.0.as_ref().expect("made above");
+            if encoder.bitrate() != bps || refresh {
+                encoder.apply_policy(bps, fps);
+            }
+            encoder.encode(&pixels(frame), unsafe { objc2_core_media::CMTime::new(at as i64, 1_000_000) }, at, refresh);
+            true
+        }
+    }
+
+    fn pixels(frame: &Frame) -> CFRetained<CVPixelBuffer> {
+        let mut raw: *mut CVPixelBuffer = std::ptr::null_mut();
+        unsafe { CVPixelBufferCreate(None, frame.width, frame.height, kCVPixelFormatType_32BGRA, None, std::ptr::NonNull::from(&mut raw)) };
+        let image = unsafe { CFRetained::from_raw(std::ptr::NonNull::new(raw).expect("a buffer")) };
+        unsafe { CVPixelBufferLockBaseAddress(&image, CVPixelBufferLockFlags(0)) };
+        let (base, stride) = (CVPixelBufferGetBaseAddress(&image) as *mut u8, CVPixelBufferGetBytesPerRow(&image));
+        for (y, row) in frame.data.chunks_exact(frame.stride).enumerate() {
+            unsafe { std::ptr::copy_nonoverlapping(row.as_ptr(), base.add(y * stride), frame.width * 4) };
+        }
+        unsafe { CVPixelBufferUnlockBaseAddress(&image, CVPixelBufferLockFlags(0)) };
+        image
+    }
+
+    /// Red and blue lines, a pixel wide each, 64 each way at the bottom left: as red and as blue as
+    /// that only where every pixel has a colour of its own.
+    pub fn fine_lines(data: &mut [u8], width: usize, height: usize) {
+        for y in height - 64..height {
+            for x in 0..64 {
+                data[(y * width + x) * 4..][..3].copy_from_slice(if x % 2 == 0 { &[40, 40, 230] } else { &[230, 40, 40] });
+            }
+        }
+    }
+}
+
 impl VideoSource for TestVideo {
     fn supports_lossless(&self) -> bool {
         true
+    }
+
+    #[cfg(target_os = "macos")]
+    fn supports_hevc(&self) -> bool {
+        hevc::on() && crate::platform::encode::supports_hevc()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn supports_full_colour(&self) -> bool {
+        hevc::on() && crate::platform::encode::supports_full_colour()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn set_codec(&self, codec: crate::codec::Codec) -> crate::codec::Codec {
+        *hevc::CODEC.lock().unwrap() = codec;
+        for k in &self.keyframes {
+            k.store(true, Ordering::Relaxed);
+        }
+        codec
     }
 
     fn set_max_fps(&self, fps: u32) {
@@ -463,6 +557,8 @@ fn pattern_loop(
     // The pattern's position: frozen while paused, so frames repeat the same picture.
     let mut shown = 0u64;
     let mut last_encoded = None;
+    #[cfg(target_os = "macos")]
+    let mut real = hevc::Real::default();
     // Still workload: tiny refreshes so far, and when the last frame went (None: settled).
     let mut still = (0, None::<Instant>);
     let mut typed = Instant::now();
@@ -524,6 +620,11 @@ fn pattern_loop(
                 *slot = (slot.0 + 1, Some(Arc::new(raw)));
             }
         }
+        #[cfg(target_os = "macos")]
+        if real.encode(&frame, fps, (capture_us, last_encoded == Some(shown)), &keyframe, &slot, &frames) {
+            last_encoded = Some(shown);
+            continue;
+        }
         let force = keyframe.swap(false, Ordering::Relaxed);
         if let Ok(Some((data, key))) = encoder.encode(&frame, force) {
             if key {
@@ -570,6 +671,10 @@ fn render(display: usize, width: usize, height: usize, n: u64) -> Frame {
             let [b, g, r] = if on_bar { [255, 255, 255] } else { bg };
             p.copy_from_slice(&[b, g, r, 255]);
         }
+    }
+    #[cfg(target_os = "macos")]
+    if hevc::on() {
+        hevc::fine_lines(&mut data, width, height);
     }
     Frame {
         width,

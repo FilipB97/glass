@@ -111,7 +111,7 @@ test('sharp text over RTP: a still screen shows exactly, over the <video>, until
     expect(PATTERN).toContainEqual(first.pixel.slice(2));
     const overlay = page.locator('#screens > video:not(.hidden) + canvas.lossless');
     await expect(overlay).toBeVisible();
-    await expect.poll(() => hudLine()).toContain('4:4:4');
+    await expect.poll(() => hudLine()).toContain('lossless');
     // It covers the video exactly.
     const [v, o] = await Promise.all([page.locator('#screens > video:not(.hidden)').boundingBox(), overlay.boundingBox()]);
     expect(o).toEqual(v);

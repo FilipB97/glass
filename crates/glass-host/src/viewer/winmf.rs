@@ -1,5 +1,5 @@
 //! HEVC on Windows: Media Foundation's decoder (the HEVC Video Extensions, or the GPU
-//! vendor's). The viewer offers HEVC, and HEVC 4:2:2 for sharp text, only where a sample
+//! vendor's). The viewer offers HEVC, and HEVC 4:4:4 for sharp text, only where a sample
 //! frame of each (made by a Mac's encoder, checked in) really decodes here: the same rule
 //! a browser follows, which offers HEVC where the system can decode it.
 
@@ -19,7 +19,7 @@ use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoTaskMe
 use super::win::Picture;
 
 static MAIN: &[u8] = include_bytes!("testdata/hevc-main.bin");
-static REXT: &[u8] = include_bytes!("testdata/hevc-422.bin");
+static FULL: &[u8] = include_bytes!("testdata/hevc-444.bin");
 
 fn startup() -> Result<()> {
     static STARTED: OnceLock<Result<(), String>> = OnceLock::new();
@@ -88,7 +88,7 @@ pub fn report() -> String {
         Ok(_) => format!("software ({})", gpu_manager().err().map_or("the decoder declined the GPU".into(), |e| e.to_string())),
         Err(e) => format!("no decoder ({e:#})"),
     };
-    format!("decodes on {gpu}\ndecoders {names:?}\n{}\n{}", one("HEVC Main", MAIN), one("HEVC 4:2:2", REXT))
+    format!("decodes on {gpu}\ndecoders {names:?}\n{}\n{}", one("HEVC Main", MAIN), one("HEVC 4:4:4", FULL))
 }
 
 fn friendly_name(activate: &IMFActivate) -> String {
@@ -133,12 +133,12 @@ pub fn hevc_supported() -> bool {
     })
 }
 
-/// HEVC Main 4:2:2 10 (sharp text) decodes on this PC, into a picture this viewer can draw.
-pub fn rext_supported() -> bool {
+/// HEVC Main 4:4:4 (sharp text) decodes on this PC, into a picture this viewer can draw.
+pub fn full_colour_supported() -> bool {
     static OK: OnceLock<bool> = OnceLock::new();
     *OK.get_or_init(|| {
-        let ok = hevc_supported() && decodes(REXT);
-        tracing::info!("viewer: HEVC 4:2:2 decoding {}", if ok { "works" } else { "isn't available" });
+        let ok = hevc_supported() && decodes(FULL);
+        tracing::info!("viewer: HEVC 4:4:4 decoding {}", if ok { "works" } else { "isn't available" });
         ok
     })
 }
@@ -253,7 +253,7 @@ impl Decoder {
                 }
             }
         }
-        bail!("this decoder has no NV12 output (4:2:2 10-bit only?)")
+        bail!("this decoder has no NV12 output (4:4:4 only?)")
     }
 
     /// One Annex B frame; the picture it makes, when it makes one.

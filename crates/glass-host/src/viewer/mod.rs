@@ -16,6 +16,8 @@ mod audio;
 pub mod capture;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 pub mod decode;
+#[cfg(target_os = "macos")]
+mod double;
 #[cfg(any(target_os = "macos", windows))]
 pub mod gamepad;
 #[cfg(windows)]
@@ -110,7 +112,7 @@ pub struct Live {
     /// Every frame decoded this session.
     pub decoded: u64,
     pub dropped: u64,
-    /// HEVC frames decoded this session (sharp text's 4:2:2 among them).
+    /// HEVC frames decoded this session (sharp text's 4:4:4 among them).
     pub hevc_decoded: u64,
     /// Sound packets played this session.
     pub audio_packets: u64,
@@ -668,7 +670,7 @@ pub async fn probe(target: &str, token: Option<String>, secs: u64, send_input: b
             session.send_file(f, None);
         }
     }
-    // Sharp text: the host switches to HEVC 4:2:2 for viewers that can decode it.
+    // Sharp text: the host switches to HEVC 4:4:4 for viewers that can decode it.
     let mut inbox = Vec::new();
     if sharp {
         let before = session.viewer.live.lock().unwrap().decoded;

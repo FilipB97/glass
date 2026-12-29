@@ -1,108 +1,156 @@
-//! Which codec the shared encoders use. Every viewer gets the same stream, so HEVC is on
-//! only when `glass config hevc on`, the host can encode it, and every connected viewer
-//! said it can decode it (WebRTC viewers get RTP H.264, so they keep it H.264).
+//! What the shared encoders write. Every viewer gets the same stream, so HEVC is on only when
+//! the host can encode it, every connected viewer said it can decode it (WebRTC viewers get RTP
+//! H.264, so they keep it H.264), and there's a reason for it: `glass config hevc on`, or sharp
+//! text, whose colour is then as large as the picture (4:4:4), if everyone can decode that too,
+//! someone's screen shows it, and nothing records (recordings are H.264).
 //!
 //! Frames carry FLAG_HEVC, so a viewer switches decoders on the first keyframe in the
 //! new codec; the `codec` message is only a heads-up.
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-#[derive(Clone, Copy)]
-struct Viewer {
-    session: u64,
-    can_hevc: bool,
-    rtp: bool,
+/// HEVC or H.264, and whether colour is as large as the picture (4:4:4, only in HEVC) or a
+/// quarter of it (4:2:0).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Codec {
+    pub hevc: bool,
+    pub full: bool,
 }
 
-static VIEWERS: Mutex<Vec<Viewer>> = Mutex::new(Vec::new());
-static HEVC: AtomicBool = AtomicBool::new(false);
+impl Codec {
+    pub fn name(self) -> &'static str {
+        if self.hevc { "hevc" } else { "h264" }
+    }
+}
+
+/// A viewer: what it decodes, and whether its video goes over RTP.
+#[derive(Clone, Copy)]
+pub struct Viewer {
+    pub can: Codec,
+    /// 4:4:4 is on its screen as it was sent. Some take it and show a quarter of the colour
+    /// (Safari, iPhone and Windows apps): it's not sent for them alone.
+    pub draws_full: bool,
+    pub rtp: bool,
+}
+
+static VIEWERS: Mutex<Vec<(u64, Viewer)>> = Mutex::new(Vec::new());
+/// In use: the encoders may have turned down what was asked.
+static NOW: Mutex<Codec> = Mutex::new(Codec { hevc: false, full: false });
 
 /// Held for a session's lifetime.
-pub struct Guard(pub u64);
+pub struct Guard(u64);
 
 impl Drop for Guard {
     fn drop(&mut self) {
-        VIEWERS.lock().unwrap().retain(|v| v.session != self.0);
+        VIEWERS.lock().unwrap().retain(|(session, _)| *session != self.0);
         reapply();
     }
 }
 
-pub fn joined(session: u64, can_hevc: bool, rtp: bool) -> Guard {
-    VIEWERS.lock().unwrap().push(Viewer {
-        session,
-        can_hevc,
-        rtp,
-    });
+pub fn joined(session: u64, viewer: Viewer) -> Guard {
+    VIEWERS.lock().unwrap().push((session, viewer));
     reapply();
     Guard(session)
 }
 
+/// Recordings running: they keep H.264 only.
+static RECORDINGS: AtomicUsize = AtomicUsize::new(0);
+
+/// Held while something records: sharp text doesn't turn HEVC on for as long.
+pub struct Recorded(());
+
+impl Drop for Recorded {
+    fn drop(&mut self) {
+        RECORDINGS.fetch_sub(1, Ordering::SeqCst);
+        reapply();
+    }
+}
+
+pub fn recorded() -> Recorded {
+    RECORDINGS.fetch_add(1, Ordering::SeqCst);
+    reapply();
+    Recorded(())
+}
+
 pub fn current() -> &'static str {
-    name(HEVC.load(Ordering::Relaxed))
+    NOW.lock().unwrap().name()
 }
 
-fn name(hevc: bool) -> &'static str {
-    if hevc { "hevc" } else { "h264" }
+/// What to encode, with `can` what the host is able to. `enabled`: HEVC for its own sake.
+/// `sharp`: sharp text may turn it on.
+pub fn decide(enabled: bool, sharp: bool, can: Codec, viewers: &[Viewer]) -> Codec {
+    let all = |decode: fn(Codec) -> bool| !viewers.is_empty() && viewers.iter().all(|v| !v.rtp && decode(v.can));
+    let full = sharp && can.full && all(|c| c.hevc && c.full) && viewers.iter().any(|v| v.draws_full);
+    Codec { hevc: full || (enabled && can.hevc && all(|c| c.hevc)), full }
 }
 
-/// HEVC only if it's turned on, the host can encode it, and every viewer (there's at
-/// least one) can decode it and isn't on RTP.
-pub fn decide(enabled: bool, supported: bool, viewers: &[(bool, bool)]) -> bool {
-    enabled
-        && supported
-        && !viewers.is_empty()
-        && viewers.iter().all(|&(can_hevc, rtp)| can_hevc && !rtp)
-}
-
-/// Recomputes the codec after a viewer joins or leaves, or when the encoders have caught up
-/// with one that couldn't start at first; switching restarts every encoder, so it happens off
-/// the async runtime.
+/// Recomputes it after a viewer joins or leaves or turns sharp text on or off, or when the
+/// encoders have caught up with one that couldn't start at first; switching restarts every
+/// encoder, so it happens off the async runtime.
 pub fn reapply() {
     let Some(shared) = crate::server::shared() else {
         return;
     };
     crate::media::reconfigure(move || {
-        let viewers: Vec<(bool, bool)> = VIEWERS
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|v| (v.can_hevc, v.rtp))
-            .collect();
+        let viewers: Vec<Viewer> = VIEWERS.lock().unwrap().iter().map(|(_, v)| *v).collect();
+        let sharp = crate::sharp::ask();
+        let was = *NOW.lock().unwrap();
         // Nobody watching: keep the current codec rather than restart encoders for no one.
-        if viewers.is_empty() {
-            return;
+        let now = if viewers.is_empty() {
+            was
+        } else {
+            let can = Codec { hevc: shared.video.supports_hevc(), full: sharp && shared.video.supports_full_colour() };
+            let enabled = crate::settings::load().hevc;
+            let sharp = sharp && (enabled || RECORDINGS.load(Ordering::SeqCst) == 0);
+            let want = decide(enabled, sharp, can, &viewers);
+            if want == was { was } else { shared.video.set_codec(want) }
+        };
+        *NOW.lock().unwrap() = now;
+        if now != was {
+            tracing::info!("viewers' codec: {}{}", now.name(), if now.full { " 4:4:4" } else { "" });
+            shared.video.request_keyframe(None);
         }
-        let want = decide(
-            crate::settings::load().hevc,
-            shared.video.supports_hevc(),
-            &viewers,
-        );
-        if want == HEVC.load(Ordering::Relaxed) {
-            return;
+        if now.hevc != was.hevc {
+            let _ = shared.events.send(crate::control::ServerMsg::Codec { codec: now.name() });
         }
-        let now = shared.video.set_hevc(want);
-        HEVC.store(now, Ordering::Relaxed);
-        tracing::info!("viewers' codec: {}", name(now));
-        let _ = shared.events.send(crate::control::ServerMsg::Codec { codec: name(now) });
-        shared.video.request_keyframe(None);
-        // Sharp text's 4:2:2 depends on HEVC.
-        crate::sharp::recompute();
+        crate::sharp::settle(&shared, sharp, now.full);
     });
 }
 
 #[cfg(test)]
 mod tests {
-    use super::decide;
+    use super::*;
+
+    const H264: Codec = Codec { hevc: false, full: false };
+    const HEVC: Codec = Codec { hevc: true, full: false };
+    const FULL: Codec = Codec { hevc: true, full: true };
+
+    fn on(can: Codec) -> Viewer {
+        Viewer { can, draws_full: can.full, rtp: false }
+    }
 
     #[test]
     fn hevc_only_when_everyone_can() {
-        let hevc_viewer = (true, false);
-        assert!(decide(true, true, &[hevc_viewer, hevc_viewer]));
-        assert!(!decide(false, true, &[hevc_viewer]), "setting off");
-        assert!(!decide(true, false, &[hevc_viewer]), "encoder can't");
-        assert!(!decide(true, true, &[]), "nobody watching");
-        assert!(!decide(true, true, &[hevc_viewer, (false, false)]), "one can't decode");
-        assert!(!decide(true, true, &[hevc_viewer, (true, true)]), "RTP is H.264");
+        assert_eq!(decide(true, false, HEVC, &[on(HEVC), on(FULL)]), HEVC);
+        assert_eq!(decide(false, false, FULL, &[on(FULL)]), H264, "setting off");
+        assert_eq!(decide(true, false, H264, &[on(HEVC)]), H264, "encoder can't");
+        assert_eq!(decide(true, false, HEVC, &[]), H264, "nobody watching");
+        assert_eq!(decide(true, false, HEVC, &[on(HEVC), on(H264)]), H264, "one can't decode");
+        assert_eq!(decide(true, false, HEVC, &[on(HEVC), Viewer { rtp: true, ..on(HEVC) }]), H264, "RTP is H.264");
+    }
+
+    #[test]
+    fn sharp_text_has_full_colour_when_everyone_can() {
+        assert_eq!(decide(false, true, FULL, &[on(FULL), on(FULL)]), FULL, "whatever the setting");
+        assert_eq!(decide(true, true, FULL, &[on(FULL)]), FULL);
+        assert_eq!(decide(false, true, FULL, &[on(FULL), on(HEVC)]), H264, "one can't decode it");
+        assert_eq!(decide(true, true, FULL, &[on(FULL), on(HEVC)]), HEVC);
+        assert_eq!(decide(false, true, HEVC, &[on(FULL)]), H264, "encoder can't");
+        assert_eq!(decide(false, true, FULL, &[Viewer { rtp: true, ..on(FULL) }]), H264, "RTP is H.264");
+        assert_eq!(decide(false, true, FULL, &[]), H264);
+        let halves = Viewer { draws_full: false, ..on(FULL) };
+        assert_eq!(decide(false, true, FULL, &[halves]), H264, "nobody would see it");
+        assert_eq!(decide(false, true, FULL, &[halves, on(FULL)]), FULL);
     }
 }

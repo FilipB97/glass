@@ -19,7 +19,7 @@ host saw. On 2026-11-10 all 28 passed on a Mac and on Windows 11 (Arm VM, x64 bu
 |---|---|---|
 | Video, H.264 | Mac: VideoToolbox into IOSurfaces GPUI draws as they are. Windows: OpenH264 | selftest `connect`; live Mac host from the Mac and from Windows |
 | HEVC | Mac: VideoToolbox. Windows: Media Foundation, on the GPU (DXVA) when the decoder takes it, else software. Offered only once a sample frame decodes | `glass viewer-codecs`; `decodes_every_codec` (ignored test, real VideoToolbox); live Mac host from Windows |
-| Sharp text, HEVC 4:2:2 | Same rule (Mac: encode-and-decode probe; Windows: a checked-in 4:2:2 frame) | `viewer-probe --sharp` against a live Mac host with `hevc` on, from the Mac and from Windows (host logged "HEVC 4:2:2") |
+| Sharp text, HEVC 4:4:4 | Same rule (a checked-in 4:4:4 frame). A Mac's window shows every pixel's own colour (`viewer/double.rs`); iPhone and Windows take it and show 4:2:0, so it isn't sent for them alone | `sharp_text_keeps_the_colour_of_every_pixel` (ignored test, real VideoToolbox); a `glass --test` host with `GLASS_TEST_HEVC=1`, from the Mac; not checked on an iPhone or on Windows |
 | Sharp text, lossless pictures | PNG overlays until the screen changes | selftest `sharp text, lossless pictures` |
 | Loss repair, keyframe requests, frame acks | Same rules as `video-stream.js` | unit tests `viewer::assemble` |
 | Every display, one or all side by side | Display menu; laid out as arranged | selftest `one display`, `all displays side by side` |
