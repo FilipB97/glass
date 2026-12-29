@@ -33,6 +33,8 @@ struct Pipeline {
     hevc: bool,
     /// HEVC 4:2:2 (only with HEVC).
     rext: bool,
+    /// Every picture in BGRA for lossless refreshes: only where macOS can't take one of its own
+    /// of a still screen (`capture::takes_shots`).
     full_colour: bool,
 }
 
@@ -140,7 +142,7 @@ pub struct Video {
     hevc: AtomicBool,
     /// HEVC 4:2:2 for sharp text (crate::sharp decides; only while HEVC is on).
     rext: AtomicBool,
-    /// Capture in BGRA for lossless refreshes (sharp text).
+    /// Have a still screen's exact pixels for lossless refreshes (sharp text).
     full_colour: AtomicBool,
     /// The frame rate viewers want (crate::refresh): 60, or up to 120 for fast screens.
     max_fps: std::sync::atomic::AtomicU32,
@@ -409,7 +411,7 @@ impl Video {
         Pipeline {
             hevc,
             rext: hevc && self.rext.load(Ordering::Relaxed),
-            full_colour: self.full_colour.load(Ordering::Relaxed),
+            full_colour: self.full_colour.load(Ordering::Relaxed) && !capture::takes_shots(),
         }
     }
 
@@ -487,6 +489,7 @@ impl Video {
             p3,
             self.cursor.load(Ordering::Relaxed),
         )?;
+        capture.set_exact(self.full_colour.load(Ordering::Relaxed));
         let id = info.id;
         let window = matches!(target, Target::Window(_));
         let app = match target {
@@ -639,11 +642,14 @@ impl VideoSource for Video {
     fn supports_lossless(&self) -> bool {
         true
     }
-    /// BGRA capture, so a still screen can go out losslessly (VideoToolbox converts).
+    /// A still screen's exact pixels, so it can go out losslessly: a screenshot of it, and moving
+    /// pictures stay 4:2:0. (Before macOS 14: BGRA capture, which VideoToolbox converts.)
     fn set_full_colour(&self, on: bool) {
         if self.full_colour.swap(on, Ordering::Relaxed) != on {
+            for s in self.streams.lock().unwrap().iter() {
+                s.capture.set_exact(on);
+            }
             self.restart_all("full colour");
-            info!("capture colour: {}", if on { "BGRA (lossless refresh)" } else { "4:2:0" });
         }
     }
     fn set_cursor_baked(&self, on: bool) {
@@ -701,7 +707,7 @@ impl VideoSource for Video {
     }
     fn raw_frame(&self, stream: u8) -> Option<Arc<crate::lossless::RawFrame>> {
         let streams = self.streams.lock().unwrap();
-        streams.get(stream as usize)?.capture.read_bgra().map(Arc::new)
+        streams.get(stream as usize)?.capture.read_bgra()
     }
     /// Sharp text: HEVC 4:2:2 instead of 4:2:0 (applies while HEVC is on).
     fn set_rext(&self, on: bool) -> bool {

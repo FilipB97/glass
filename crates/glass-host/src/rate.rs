@@ -388,17 +388,29 @@ pub fn sharp_policy(bps: u32, max_fps: u32) -> (u32, u32) {
 }
 
 /// [`sharp_policy`] for a bitrate, with or without sharp text (a viewer reading code or
-/// documents): then frames come at most half as often, each allowed to be finer (QP 4
-/// lower), so the same bits buy detail instead of motion.
+/// documents): then each frame is allowed to be finer (QP 4 lower), and until the link carries
+/// both there are half as many, so the same bits buy detail instead of motion.
 pub fn policy(bps: u32, text: bool, max_fps: u32) -> (u32, u32) {
+    text_policy(bps, text, max_fps, FAST_TEXT)
+}
+
+/// Sharp text gets every frame a fast link carries. Elsewhere than on a Mac each picture is
+/// still copied in full colour for it (`VideoSource::raw_frame`), at half as many.
+const FAST_TEXT: bool = cfg!(target_os = "macos");
+
+fn text_policy(bps: u32, text: bool, max_fps: u32, fast: bool) -> (u32, u32) {
     let (fps, qp) = motion_policy(bps, max_fps);
-    if text {
+    if !text {
+        return (fps, qp);
+    }
+    let fps = match bps {
+        20_000_000.. if fast => fps,
+        12_000_000.. if fast => fps.min(60),
         // Half the frames, but no less than 60 on a link fast enough for 120: a fast
         // screen scrolling code shouldn't look like 30.
-        ((fps / 2).clamp(5, 60), qp.saturating_sub(4).max(20))
-    } else {
-        (fps, qp)
-    }
+        _ => (fps / 2).clamp(5, 60),
+    };
+    (fps, qp.saturating_sub(4).max(20))
 }
 
 /// Sharp text on an encoder whose frame rate is fixed when it's made (Windows: Media
@@ -413,7 +425,7 @@ pub fn paced(bps: u32, encoder_fps: u32, sharp: bool) -> (u32, u32) {
     if !sharp {
         return (encoder_fps, bps);
     }
-    let fps = policy(bps, true, encoder_fps).0.clamp(1, encoder_fps);
+    let fps = text_policy(bps, true, encoder_fps, false).0.clamp(1, encoder_fps);
     let asked = u64::from(bps) * u64::from(encoder_fps) / u64::from(fps);
     (fps, asked.min(u64::from(u32::MAX)) as u32)
 }
@@ -497,11 +509,22 @@ mod tests {
     fn text_policy_trades_frames_for_detail() {
         for bps in [500_000, 2_000_000, 6_000_000, 20_000_000] {
             let (fps, qp) = policy(bps, false, 60);
-            let (tfps, tqp) = policy(bps, true, 60);
+            let (tfps, tqp) = text_policy(bps, true, 60, false);
             assert!(tfps < fps && tfps >= 5, "{bps}: {tfps} vs {fps}");
             assert!(tqp < qp && tqp >= 20, "{bps}: {tqp} vs {qp}");
         }
-        assert_eq!(policy(20_000_000, true, 60), (30, 24));
+        assert_eq!(text_policy(20_000_000, true, 60, false), (30, 24));
+    }
+
+    #[test]
+    fn sharp_text_gets_every_frame_a_fast_link_carries() {
+        let text = |bps, max_fps| text_policy(bps, true, max_fps, true);
+        assert_eq!(text(20_000_000, 120), (120, 24));
+        assert_eq!(text(20_000_000, 60), (60, 24));
+        assert_eq!(text(12_000_000, 120), (60, 24));
+        assert_eq!(text(12_000_000, 60), (60, 24));
+        assert_eq!(text(8_000_000, 60), (30, 26));
+        assert_eq!(text(2_000_000, 60), (7, 32));
     }
 
     #[test]
@@ -785,8 +808,8 @@ mod tests {
         assert_eq!(policy(6_000_000, false, 120).0, 45, "a slow link: as for anyone");
         assert_eq!(policy(30_000_000, false, 90).0, 90, "a 90 Hz screen gets 90");
         assert_eq!(policy(30_000_000, false, 30).0, 30, "a slow display caps it");
-        assert_eq!(policy(30_000_000, true, 120).0, 60, "sharp text still trades frames for detail");
-        assert_eq!(policy(30_000_000, true, 60).0, 30);
+        assert_eq!(text_policy(30_000_000, true, 120, false).0, 60, "sharp text still trades frames for detail");
+        assert_eq!(text_policy(30_000_000, true, 60, false).0, 30);
     }
 
     #[test]
