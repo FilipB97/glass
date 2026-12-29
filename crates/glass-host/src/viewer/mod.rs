@@ -6,6 +6,8 @@
 //! goes to GPUI's Metal renderer as is. Keys come from a session event tap, so system
 //! shortcuts (⌘Tab, ⌘Space, ⌘Q, Mission Control) reach the remote computer.
 
+#[cfg(target_os = "macos")]
+mod ahead;
 pub mod annexb;
 pub mod assemble;
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android", windows))]
@@ -14,6 +16,8 @@ mod audio;
 pub mod capture;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 pub mod decode;
+#[cfg(target_os = "macos")]
+mod double;
 #[cfg(any(target_os = "macos", windows))]
 pub mod gamepad;
 #[cfg(windows)]
@@ -108,7 +112,7 @@ pub struct Live {
     /// Every frame decoded this session.
     pub decoded: u64,
     pub dropped: u64,
-    /// HEVC frames decoded this session (sharp text's 4:2:2 among them).
+    /// HEVC frames decoded this session (sharp text's 4:4:4 among them).
     pub hevc_decoded: u64,
     /// Sound packets played this session.
     pub audio_packets: u64,
@@ -176,7 +180,10 @@ pub struct Viewer {
     status: Mutex<Status>,
     pub live: Mutex<Live>,
     #[cfg(any(target_os = "macos", windows))]
-    pictures: Mutex<[Option<sys::Picture>; MAX_STREAMS]>,
+    pictures: Mutex<[Option<(u64, sys::Picture)>; MAX_STREAMS]>,
+    /// What's scrolled and typed, drawn before the computer answers.
+    #[cfg(target_os = "macos")]
+    ahead: Mutex<ahead::Ahead>,
     streams: Mutex<Vec<Stream>>,
     /// Every display the host has (from welcome and layout), as the host describes them.
     displays: Mutex<Vec<Value>>,
@@ -239,6 +246,8 @@ impl Viewer {
             live: Mutex::new(Live::default()),
             #[cfg(any(target_os = "macos", windows))]
             pictures: Mutex::new(Default::default()),
+            #[cfg(target_os = "macos")]
+            ahead: Default::default(),
             streams: Mutex::new(Vec::new()),
             displays: Mutex::new(Vec::new()),
             welcome: Mutex::new(None),
@@ -312,13 +321,14 @@ impl Viewer {
 
     #[cfg(any(target_os = "macos", windows))]
     fn show(&self, stream: usize, picture: sys::Picture) {
-        if let Some(slot) = self.pictures.lock().unwrap().get_mut(stream) {
-            *slot = Some(picture);
-        }
         let mut live = self.live.lock().unwrap();
         live.frames += 1;
         live.decoded += 1;
+        let number = live.decoded;
         drop(live);
+        if let Some(slot) = self.pictures.lock().unwrap().get_mut(stream) {
+            *slot = Some((number, picture));
+        }
         self.wake();
     }
 
@@ -359,7 +369,43 @@ impl Viewer {
     /// The newest picture of a stream.
     #[cfg(any(target_os = "macos", windows))]
     pub fn picture(&self, stream: usize) -> Option<sys::Picture> {
-        self.pictures.lock().unwrap().get(stream).cloned().flatten()
+        self.pictures.lock().unwrap().get(stream).cloned().flatten().map(|(_, p)| p)
+    }
+
+    /// What to draw of a stream now: its newest picture, with what's scrolled and typed since in it already, and
+    /// then which part of it (0..1: left, top, right, bottom) isn't as it came.
+    #[cfg(target_os = "macos")]
+    pub fn screen(&self, stream: usize) -> Option<(sys::Picture, Option<[f32; 4]>)> {
+        let (number, picture) = self.pictures.lock().unwrap().get(stream).cloned().flatten()?;
+        let way = self.live.lock().unwrap().rtt_ms * 0.9;
+        let ahead = self.ahead.lock().unwrap().show(stream, number, &picture, way);
+        Some(ahead.map_or((picture, None), |(p, part)| (p, Some(part))))
+    }
+
+    /// Whether that may change by itself soon.
+    #[cfg(target_os = "macos")]
+    pub fn restless(&self) -> bool {
+        self.ahead.lock().unwrap().busy()
+    }
+
+    /// Whether scrolling and typing show before the computer answers.
+    #[cfg(target_os = "macos")]
+    pub fn set_ahead(&self, on: bool) {
+        self.ahead.lock().unwrap().set(on);
+        self.wake();
+    }
+
+    /// This goes to the computer now.
+    #[cfg(target_os = "macos")]
+    fn sent(&self, ev: &InputEvent) {
+        // (A view-only link: nothing comes of it.)
+        if self.status() != Status::Live || self.welcome.lock().unwrap().as_ref().is_some_and(|w| w["perms"]["input"] == false) {
+            return;
+        }
+        let high = |stream: usize| self.streams.lock().unwrap().get(stream).map_or(0., |s| s.points_height);
+        if self.ahead.lock().unwrap().sent(ev, high) {
+            self.wake();
+        }
     }
 
     pub fn streams(&self) -> Vec<Stream> {
@@ -454,13 +500,17 @@ impl Session {
     }
 
     pub fn input(&self, ev: InputEvent) {
-        let _ = self.tx.send(net::Out::Input(ev));
+        self.input_sender()(ev)
     }
 
     /// Sends input from elsewhere (the keyboard tap).
     pub fn input_sender(&self) -> impl Fn(InputEvent) + Send + 'static {
         let tx = self.tx.clone();
+        #[cfg(target_os = "macos")]
+        let viewer = self.viewer.clone();
         move |ev| {
+            #[cfg(target_os = "macos")]
+            viewer.sent(&ev);
             let _ = tx.send(net::Out::Input(ev));
         }
     }
@@ -620,7 +670,7 @@ pub async fn probe(target: &str, token: Option<String>, secs: u64, send_input: b
             session.send_file(f, None);
         }
     }
-    // Sharp text: the host switches to HEVC 4:2:2 for viewers that can decode it.
+    // Sharp text: the host switches to HEVC 4:4:4 for viewers that can decode it.
     let mut inbox = Vec::new();
     if sharp {
         let before = session.viewer.live.lock().unwrap().decoded;

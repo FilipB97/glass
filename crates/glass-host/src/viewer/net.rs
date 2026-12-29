@@ -467,16 +467,18 @@ pub fn codecs() -> Vec<&'static str> {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     if super::decode::hevc_supported() {
         codecs.push("hevc");
-        // Sharp text in 4:2:2, where this Mac can decode it.
-        if super::decode::rext_supported() {
-            codecs.push("hevc-rext");
+        // Sharp text in 4:4:4, where this device can decode it. A Mac's window shows all of it.
+        if super::decode::full_colour_supported() {
+            codecs.push("hevc-444");
+            #[cfg(target_os = "macos")]
+            codecs.push("draws-444");
         }
     }
     #[cfg(windows)]
     if super::winmf::hevc_supported() {
         codecs.push("hevc");
-        if super::winmf::rext_supported() {
-            codecs.push("hevc-rext");
+        if super::winmf::full_colour_supported() {
+            codecs.push("hevc-444");
         }
     }
     codecs
@@ -1293,7 +1295,7 @@ fn decode(slot: &mut Option<Decoding>, stream: usize, f: &super::assemble::Frame
     true
 }
 
-/// H.264 through OpenH264; HEVC (and 4:2:2) through Media Foundation.
+/// H.264 through OpenH264; HEVC (and 4:4:4) through Media Foundation.
 #[cfg(windows)]
 enum WinDecoder {
     H264(super::win::Decoder),
@@ -1321,7 +1323,7 @@ impl WinDecoder {
 /// Windows: decoded into an image the window draws.
 #[cfg(windows)]
 fn decode(slot: &mut Option<Decoding>, stream: usize, f: &super::assemble::Frame, conn: &Conn, viewer: &Arc<Viewer>, sync: &ClockSync, clock: Instant) -> bool {
-    // A codec change (sharp text turning 4:2:2 on) starts a new decoder at its keyframe.
+    // A codec change (sharp text turning 4:4:4 on) starts a new decoder at its keyframe.
     if f.keyframe && slot.as_ref().is_none_or(|d| d.decoder.hevc() != f.hevc) {
         *slot = None;
         match WinDecoder::new(f.hevc) {

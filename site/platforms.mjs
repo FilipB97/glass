@@ -27,7 +27,7 @@ export const HOST_PAGES = [
     ],
     highlights: [
       ['120 fps and Display P3', 'Hardware H.264 or HEVC through VideoToolbox, up to 120 frames a second on a fast display, and wide colour that isn’t clipped to sRGB.'],
-      ['Sharp text', 'Native size, HEVC 4:2:2 colour while things move, and a lossless 4:4:4 picture once the screen is still.'],
+      ['Sharp text', 'Native size, full colour (HEVC 4:4:4) while things move, and a lossless picture once the screen is still.'],
       ['Your iPad as a second display', 'The desktop extends onto it, Retina where the screen is, like Sidecar with nothing to install.'],
       ['A locked Mac, even with the lid closed', 'Type your password at the lock screen from the viewer, or <a href="/docs#unlock-a-mac-with-a-passkey">use a passkey</a>: Face ID, Touch ID or your PIN. <code>glass config lid-awake on</code> keeps a closed MacBook awake while it’s plugged in.'],
       ['Apple Pencil and your microphone', 'Pressure and tilt reach the Mac as tablet input; your mic comes in as Glass Microphone (<code>glass mic install</code>).'],

@@ -2,6 +2,18 @@
 
 What changed in each release of Glass. `glass update` (or the Glass app) installs the newest; every build is on [GitHub Releases](https://github.com/Ntarasiuk/glass/releases).
 
+## Unreleased
+
+### Mac
+
+- **Scrolling and typing show at once.** In the Glass app on a Mac, what you scroll moves and what you type appears before the other computer has answered. It learns how each page behaves and steps back when it can't tell. Turn it off under … › This device.
+- **Sharp text in full colour, without lowering the frame rate.** Coloured text no longer smears while things move: every pixel keeps its own colour (HEVC 4:4:4, up to 120 frames a second on a fast connection). In the Glass app on a Mac and in Chrome; other viewers can join without losing it for you if they can decode it. (Update Glass on both computers.)
+- **Less delay when a lot is moving.** The Mac you connect to now sizes each picture to arrive on time, instead of falling behind and skipping some. That also fixes large screens on slow connections, where the picture could fail to appear.
+
+### Mac and Windows app
+
+- **Each display in a window of its own.** With as many screens as the other computer has, each display goes to the one in its place, full screen fills them all, and you can drag from one into another. Turn it on under Displays › Separate windows.
+
 ## 0.29.1
 
 December 28, 2026

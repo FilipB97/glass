@@ -22,6 +22,8 @@ mod remote;
 #[cfg(any(target_os = "macos", windows))]
 mod remote_chats;
 #[cfg(any(target_os = "macos", windows))]
+mod remote_panes;
+#[cfg(any(target_os = "macos", windows))]
 mod remote_term;
 mod sessions;
 mod setup;
@@ -762,6 +764,12 @@ impl GlassApp {
             }
             Err(_) => {}
         }
+        #[cfg(any(target_os = "macos", windows))]
+        this._subs.push(cx.on_release(|this, cx| {
+            for (v, _) in &this.remotes {
+                v.update(cx, |v, cx| v.leave(cx));
+            }
+        }));
         // For screenshots and tests: open straight into a viewer (a tailnet name or a URL).
         #[cfg(any(target_os = "macos", windows))]
         if let Ok(dns) = std::env::var("GLASS_APP_CONNECT") {
@@ -801,6 +809,7 @@ impl GlassApp {
         let rt = self.store.read(cx).rt.clone();
         let view = cx.new(|cx| remote::RemoteView::new(target, &rt, window, cx));
         let sub = cx.subscribe_in(&view, window, |this, view, _: &remote::Disconnect, window, cx| {
+            view.update(cx, |v, cx| v.leave(cx));
             this.remotes.retain(|(v, _)| v != view);
             this.show_remote(None, window, cx);
         });
@@ -808,6 +817,7 @@ impl GlassApp {
         let again = cx.subscribe_in(&view, window, |this, view, token: &remote::WithToken, window, cx| {
             let mut target = view.read(cx).target().clone();
             target.token = Some(token.0.clone());
+            view.update(cx, |v, cx| v.leave(cx));
             this.remotes.retain(|(v, _)| v != view);
             this.connect(target, window, cx);
         });

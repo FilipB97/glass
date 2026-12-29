@@ -37,5 +37,5 @@ test('Sharp text: fewer frames, and a still screen in full colour', async () => 
   await expect.poll(() => paced().at(-1)?.sharp, { timeout: 15_000 }).toBe(true);
   expect(paced().at(-1).fps).toBeLessThan(before.fps);
   // The desktop is still: the lossless picture replaces the video's.
-  await expect.poll(async () => (await hudText(page)).split('\n')[0], { timeout: 20_000 }).toContain('4:4:4');
+  await expect.poll(async () => (await hudText(page)).split('\n')[0], { timeout: 20_000 }).toContain('lossless');
 });

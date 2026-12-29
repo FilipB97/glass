@@ -136,7 +136,7 @@ pub enum ClientMsg {
     Record { on: bool },
     /// Look at the computer's hardware (on again reads it again), or stop. Owner only.
     Hardware { on: bool },
-    /// Sharp text: native size, a finer encoding policy and (HEVC) 4:2:2 colour, for
+    /// Sharp text: native size, a finer encoding policy and (HEVC) 4:4:4 colour, for
     /// reading. Shared by every viewer; not for view-only links.
     Sharp { on: bool },
     /// The viewer couldn't use a lossless refresh (stale, or no base): send a whole one next.
@@ -417,7 +417,7 @@ pub enum ServerMsg {
     /// Where the text cursor is, 0..1 of the first streamed display: its left and top, and how
     /// tall it is. For small screens to show what's being typed.
     Caret { x: f64, y: f64, h: f64 },
-    /// Sharp text in force: "4:2:2", "sharp" or "off".
+    /// Sharp text in force: "4:4:4", "sharp" or "off".
     Sharp { mode: &'static str },
     /// A guest pass for this device, traded for the link it opened (unix-seconds expiry).
     Pass {

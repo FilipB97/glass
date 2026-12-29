@@ -33,16 +33,16 @@ it('a still screen arrives losslessly with sharp text, and only the changed part
   expect(first).toMatchObject({ stream: 0, x: 0, y: 0, w: 640, h: 360, fw: 640, fh: 360 });
   // The pixel on screen is exactly the pattern's colour: no video blur, no 4:2:0.
   expect(PATTERN).toContainEqual(first.pixel.slice(2));
-  await expect.poll(() => hudLine(page)).toContain('4:4:4');
+  await expect.poll(() => hudLine(page)).toContain('lossless');
 
   // Motion takes over from the still picture; when it stops, only the bar's area is sent.
   await host.post('/test/pause?on=false');
-  await expect.poll(() => hudLine(page)).not.toContain('4:4:4');
+  await expect.poll(() => hudLine(page)).not.toContain('lossless');
   await host.post('/test/pause?on=true');
   await expect.poll(() => refreshes(host).length, { timeout: 15_000 }).toBeGreaterThan(1);
   const second = refreshes(host).at(-1);
   expect(second.w).toBeLessThan(640);
   expect(second.h).toBe(360);
   expect(PATTERN).toContainEqual(second.pixel.slice(2));
-  await expect.poll(() => hudLine(page)).toContain('4:4:4');
+  await expect.poll(() => hudLine(page)).toContain('lossless');
 });

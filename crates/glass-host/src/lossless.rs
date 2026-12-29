@@ -1,12 +1,12 @@
-//! Lossless refresh, the 4:4:4 half of sharp text. Video is 4:2:0 (4:2:2 at best on
-//! macOS), so coloured text and thin lines are never quite exact. Once a screen has been
+//! Lossless refresh, the exact half of sharp text. Video is 4:2:0 (4:4:4 at best, from a Mac) and
+//! coarser than the screen, so coloured text and thin lines are never quite exact. Once one has been
 //! still for a moment, a viewer with sharp text on also gets the picture itself, as a PNG:
 //! full colour, every pixel exact. After the first whole picture only the part that changed
 //! since the last one is sent. The viewer keeps it on top until the screen really changes
 //! (video frames that only refine an unchanged picture carry `FLAG_REFRESH`).
 //!
-//! On macOS capture switches to BGRA while sharp text is on, so the last captured image is
-//! the exact picture. Linux sends the BGRx frames PipeWire captured, unconverted.
+//! macOS takes a screenshot of what's still (before macOS 14, capture switches to BGRA while
+//! sharp text is on, so the last captured image is the exact picture). Linux sends the BGRx frames PipeWire captured, unconverted.
 //! WebRTC viewers get it over the bridged "uni" data channel. RTP (`<video>`) viewers that
 //! can tell which picture a frame shows (crate::rtp::stamp) get it too, drawn over the video;
 //! each picture names the newest change sent before it (`rtp`), so one overtaken on its way
@@ -357,6 +357,9 @@ struct Track {
     /// Which display this stream number shows: another one means starting over.
     display: Option<u32>,
     generation: Option<u64>,
+    /// The generation there was at the last look, and when it was first seen: a picture that
+    /// takes a moment to read has been still since then.
+    seen: Option<(u64, Instant)>,
     /// The newest picture seen and when it last changed.
     latest: Option<Arc<RawFrame>>,
     changed: Option<Instant>,
@@ -380,13 +383,18 @@ impl Track {
 /// What to send for one stream now, if anything; advances `t`. `t.sent` is for the caller to
 /// set, once it has gone.
 fn step(t: &mut Track, generation: u64, read: impl FnOnce() -> Option<Arc<RawFrame>>, now: Instant) -> Option<(Arc<RawFrame>, Vec<Rect>)> {
+    let since = match t.seen {
+        Some((g, at)) if g == generation => at,
+        _ => now,
+    };
+    t.seen = Some((generation, since));
     if t.generation != Some(generation) {
         // (This generation counts as read only once it has been, or it would never be again.)
         let cur = read()?;
         t.generation = Some(generation);
         // A new capture of the same picture (or only the cursor blinking off-screen) isn't a change.
         if !t.latest.as_ref().is_some_and(|l| same(l, &cur)) {
-            t.changed = Some(now);
+            t.changed = Some(since);
             t.too_big = false;
         }
         t.latest = Some(cur);
@@ -695,6 +703,11 @@ mod tests {
         // Same generation, and now it can be: not skipped until the next one.
         assert!(step(&mut t, 1, || Some(a.clone()), t0).is_none());
         assert!(step(&mut t, 1, || None, t0 + STILL).is_some());
+        // One that takes a moment (a screenshot) has been still since the screen stopped.
+        let b = Arc::new(frame(16, 16, |_, _| [9, 9, 9]));
+        let t1 = t0 + Duration::from_secs(5);
+        assert!(step(&mut t, 2, || None, t1).is_none());
+        assert!(step(&mut t, 2, || Some(b.clone()), t1 + STILL).is_some());
     }
 
     #[test]

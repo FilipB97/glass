@@ -29,7 +29,7 @@ pub use crate::media::{DisplayInfo, WindowInfo};
 
 /// kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange ('420v'), the encoder's native input.
 const PIXEL_FORMAT_420V: u32 = u32::from_be_bytes(*b"420v");
-/// kCVPixelFormatType_32BGRA: full colour, for the HEVC 4:2:2 sharp-text encoder.
+/// kCVPixelFormatType_32BGRA: full colour, for the HEVC 4:4:4 sharp-text encoder.
 const PIXEL_FORMAT_BGRA: u32 = u32::from_be_bytes(*b"BGRA");
 
 /// The most recent captured frame, kept so a keyframe can be produced on demand: a static
@@ -69,34 +69,50 @@ impl Gate {
     }
 }
 
-/// When pictures went to the encoder, for the frame-rate ceiling. Used on the capture queue.
+/// When pictures go to the encoder: at the frame-rate ceiling, on a steady beat of its own.
 #[derive(Default)]
 struct Pace {
-    /// The last new picture. A refinement of a still one doesn't count: the change after it
-    /// (a typed character) would wait up to a whole frame interval for it.
-    changed_us: std::sync::atomic::AtomicU64,
-    /// The last one of either kind.
-    stamped_us: std::sync::atomic::AtomicU64,
+    /// When the next new picture may go. A refinement of a still one doesn't move it: the
+    /// change after it (a typed character) would wait up to a whole frame interval for it.
+    due_us: u64,
+    /// The time given with the last one, of either kind, and with the last new one.
+    stamped_us: u64,
+    fresh_us: u64,
 }
 
 impl Pace {
-    /// How long before `capture_us` the last new picture was.
-    fn since(&self, capture_us: u64) -> u64 {
-        capture_us.saturating_sub(self.changed_us.load(std::sync::atomic::Ordering::Relaxed))
+    /// How long a new picture waits for its turn, at one every `every` µs. ScreenCaptureKit
+    /// gives every picture the display shows: asked for 60 a second of one with 164, each
+    /// third (55), so what's a little early goes too.
+    fn wait(&mut self, now: u64, every: u64) -> u64 {
+        // (The rate may have gone up since.)
+        self.due_us = self.due_us.min(now + every);
+        if now + every / 4 >= self.due_us { 0 } else { self.due_us - now }
     }
 
-    /// Notes a picture going to the encoder; the time to give it. Times only go up: a change
-    /// captured just before a refinement was made, and sent just after it, is moved past it.
-    fn encoding(&self, us: u64, refresh: bool) -> u64 {
-        use std::sync::atomic::Ordering::Relaxed;
-        let at = us.max(self.stamped_us.load(Relaxed) + 1);
-        self.stamped_us.store(at, Relaxed);
+    /// Notes a picture captured at `us` going to the encoder; the time to give it. Times only
+    /// go up: a change captured just before a refinement was made, and sent just after it, is
+    /// moved past it.
+    fn encoding(&mut self, us: u64, now: u64, every: u64, refresh: bool) -> u64 {
         if !refresh {
-            self.changed_us.store(at, Relaxed);
+            // One that's early or late doesn't move the next. (But a display a hair faster than
+            // the beat pulls it along, or its pictures would come to wait for it.)
+            self.due_us = match self.due_us {
+                due if due > now => due + every - (due - now) / 16,
+                due if now - due < every => due + every,
+                _ => now + every,
+            };
         }
-        at
+        self.stamped_us = us.max(self.stamped_us + 1);
+        if !refresh {
+            self.fresh_us = self.stamped_us;
+        }
+        self.stamped_us
     }
 }
+
+/// An encoder that says nothing for this long isn't waited for.
+const ENCODER_STUCK_US: u64 = 250_000;
 
 pub struct FrameState {
     encoder: Arc<Encoder>,
@@ -106,13 +122,21 @@ pub struct FrameState {
     last: std::sync::Mutex<LastFrame>,
     /// Frame-rate ceiling from the sharpness policy (fewer, sharper frames on a slow link).
     fps_cap: Arc<std::sync::atomic::AtomicU32>,
-    pace: Pace,
-    /// Bumped on every new image; a pending check that sees it unchanged knows the screen
-    /// has gone still.
+    pace: std::sync::Mutex<Pace>,
+    /// Bumped on every new image.
     generation: std::sync::atomic::AtomicU64,
-    /// The newest image was skipped (by the frame-rate ceiling, or held while a viewer's
-    /// link is full) and still needs sending.
+    /// The newest image waits (for its turn, for the encoder, or while a viewer's link is full)
+    /// and still needs sending.
     unsent: std::sync::atomic::AtomicBool,
+    /// It's to be sent again, unchanged, once the encoder is free (a keyframe was asked for).
+    again: std::sync::atomic::AtomicBool,
+    /// When the encoder was given what it's at now; 0: it's free. One picture at a time: more
+    /// would only wait in front of it, getting old, while newer ones come.
+    busy_us: std::sync::atomic::AtomicU64,
+    /// Which `schedule_check` is the latest: the only one that does anything.
+    check: std::sync::atomic::AtomicU64,
+    /// Sharp text: a picture that stands still is captured once more, exactly.
+    exact: Exact,
     /// Idle refreshes done since the screen went still, how many came out tiny, and the
     /// bytes they took.
     refreshes: std::sync::atomic::AtomicU32,
@@ -140,16 +164,85 @@ const STILL_FOR_US: u64 = 150_000;
 
 impl FrameState {
     /// `refresh`: the image was encoded before (only refining it), not a new one.
-    fn encode_last(&self, refresh: bool) {
-        let Some(image) = self.last.lock().unwrap().0.clone() else {
-            return;
+    fn encode_last(self: &Arc<Self>, refresh: bool) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let (image, captured) = {
+            let last = self.last.lock().unwrap();
+            let Some(image) = last.0.clone() else { return };
+            (image, last.1)
         };
-        let now = self.pace.encoding(now_us(), refresh);
+        let now = now_us();
+        let at = self.pace.lock().unwrap().encoding(if refresh { now } else { captured }, now, self.every(), refresh);
         if !refresh {
-            self.changed_us.store(now, std::sync::atomic::Ordering::Relaxed);
+            self.changed_us.store(now, Relaxed);
         }
-        self.encoder
-            .encode(&image, unsafe { CMTime::new(now as i64, 1_000_000) }, now, refresh);
+        self.busy_us.store(now, Relaxed);
+        let state = Arc::downgrade(self);
+        let done = Arc::new(move || {
+            let Some(state) = state.upgrade() else { return };
+            let queue = state.queue.clone();
+            queue.exec_async(move || state.encoded(now));
+        });
+        self.encoder.encode_then(&image, unsafe { CMTime::new(at as i64, 1_000_000) }, at, refresh, done);
+    }
+
+    /// The picture given to the encoder at `since` is out: what has come meanwhile goes.
+    fn encoded(self: &Arc<Self>, since: u64) {
+        use std::sync::atomic::Ordering::Relaxed;
+        if self.busy_us.compare_exchange(since, 0, Relaxed, Relaxed).is_err() || !self.gate.is_open() {
+            return;
+        }
+        if self.unsent.load(Relaxed) {
+            self.send();
+        } else if self.again.swap(false, Relaxed) {
+            self.encode_last(true);
+        }
+    }
+
+    fn busy(&self) -> bool {
+        let since = self.busy_us.load(std::sync::atomic::Ordering::Relaxed);
+        since != 0 && now_us().saturating_sub(since) < ENCODER_STUCK_US
+    }
+
+    /// Between pictures at the frame-rate ceiling, in µs.
+    fn every(&self) -> u64 {
+        1_000_000 / self.fps_cap.load(std::sync::atomic::Ordering::Relaxed).max(1) as u64
+    }
+
+    /// The newest picture goes now, or as soon as it may.
+    fn send(self: &Arc<Self>) {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.unsent.store(true, Relaxed);
+        if self.held() {
+            return self.schedule_check(crate::flow::HELD_POLL);
+        }
+        if self.busy() {
+            // `encoded` sends it. (The check is for an encoder that never says.)
+            return self.schedule_check(std::time::Duration::from_micros(ENCODER_STUCK_US));
+        }
+        let wait = match self.encoder.keyframe_pending() {
+            true => 0,
+            false => self.pace.lock().unwrap().wait(now_us(), self.every()),
+        };
+        if wait > 0 {
+            // (A newer one that comes first takes its turn.)
+            return self.schedule_check(std::time::Duration::from_micros(wait));
+        }
+        self.unsent.store(false, Relaxed);
+        self.encode_last(false);
+        self.schedule_idle_check();
+    }
+
+    /// Sends the picture there is again (see `Capture::refresh`).
+    fn send_again(self: &Arc<Self>) {
+        use std::sync::atomic::Ordering::Relaxed;
+        if self.unsent.load(Relaxed) {
+            self.send();
+        } else if self.busy() {
+            self.again.store(true, Relaxed);
+        } else {
+            self.encode_last(true);
+        }
     }
 
     /// Capture should wait: a viewer's link is still busy (crate::flow). A keyframe someone
@@ -158,76 +251,135 @@ impl FrameState {
         crate::flow::held(self.stream) && !self.encoder.keyframe_pending()
     }
 
-    /// After a frame (sent or skipped): if nothing newer arrives, send what was skipped,
-    /// then keep refining the still picture for a while.
+    /// After a frame: if nothing newer arrives, keep refining the still picture for a while.
     fn schedule_idle_check(self: &Arc<Self>) {
-        use std::sync::atomic::Ordering::Relaxed;
-        let fps = self.fps_cap.load(Relaxed).max(1);
-        let wait = REFRESH_INTERVAL.max(std::time::Duration::from_micros(1_000_000 / fps as u64));
-        self.schedule_check(wait);
+        self.schedule_check(REFRESH_INTERVAL.max(std::time::Duration::from_micros(self.every())));
     }
 
+    /// In place of the check there was.
     fn schedule_check(self: &Arc<Self>, wait: std::time::Duration) {
         use std::sync::atomic::Ordering::Relaxed;
-        let generation = self.generation.load(Relaxed);
+        let check = self.check.fetch_add(1, Relaxed) + 1;
         let state = self.clone();
         let Ok(when) = dispatch2::DispatchTime::try_from(wait) else {
             return;
         };
         let _ = self.queue.after(when, move || {
-            if !state.gate.is_open() {
-                return; // replaced, or not yet in use
+            // Replaced or not yet in use, or a newer check took over.
+            if state.gate.is_open() && state.check.load(Relaxed) == check {
+                state.look();
             }
-            if state.generation.load(Relaxed) != generation {
-                return; // newer frames took over
-            }
-            // Held: look again shortly, and send the newest picture once the link has room.
-            if state.held() {
-                state.schedule_check(crate::flow::HELD_POLL);
-                return;
-            }
-            if state.unsent.swap(false, Relaxed) {
-                state.encode_last(false);
-            } else {
-                // Not yet still for long enough, or a frame is still on its way: later.
-                let still = now_us().saturating_sub(state.changed_us.load(Relaxed));
-                if still < STILL_FOR_US {
-                    state.schedule_check(std::time::Duration::from_micros(STILL_FOR_US - still));
-                    return;
-                }
-                if !crate::flow::idle(state.stream) {
-                    state.schedule_check(crate::flow::POLL);
-                    return;
-                }
-                let done = state.refreshes.load(Relaxed);
-                if done > 0 {
-                    // The last refresh has come out by now: count it.
-                    let size = state.encoder.last_frame_size();
-                    state.refresh_bytes.fetch_add(size, Relaxed);
-                    if size < TINY_FRAME {
-                        state.tiny.fetch_add(1, Relaxed);
-                    }
-                }
-                // Just gone still, with a keyframe due soon: it goes now, while nothing moves,
-                // instead of in the middle of the next motion; the refinements after it
-                // sharpen it as they would any frame.
-                if done == 0 && state.encoder.early_keyframe() {
-                    state.refreshes.fetch_add(1, Relaxed);
-                    state.encode_last(true);
-                    state.schedule_idle_check();
-                    return;
-                }
-                let fps = state.fps_cap.load(Relaxed);
-                let (count, bytes) = crate::rate::refresh_budget(state.encoder.bitrate(), fps);
-                if done >= count || state.refresh_bytes.load(Relaxed) >= bytes || state.tiny.load(Relaxed) >= 3 {
-                    return;
-                }
-                state.refreshes.fetch_add(1, Relaxed);
-                state.encode_last(true);
-            }
-            state.schedule_idle_check();
         });
     }
+
+    /// Sends what waits, or refines what stands still.
+    fn look(self: &Arc<Self>) {
+        use std::sync::atomic::Ordering::Relaxed;
+        if self.unsent.load(Relaxed) {
+            return self.send();
+        }
+        // Not yet still for long enough, or a frame is still on its way: later.
+        let still = now_us().saturating_sub(self.changed_us.load(Relaxed));
+        if still < STILL_FOR_US {
+            return self.schedule_check(std::time::Duration::from_micros(STILL_FOR_US - still));
+        }
+        self.shoot();
+        if self.busy() || !crate::flow::idle(self.stream) {
+            return self.schedule_check(crate::flow::POLL);
+        }
+        let done = self.refreshes.load(Relaxed);
+        if done > 0 {
+            // The last refresh has come out by now: count it.
+            let size = self.encoder.last_frame_size();
+            self.refresh_bytes.fetch_add(size, Relaxed);
+            if size < TINY_FRAME {
+                self.tiny.fetch_add(1, Relaxed);
+            }
+        }
+        // Just gone still, with a keyframe due soon: it goes now, while nothing moves,
+        // instead of in the middle of the next motion; the refinements after it
+        // sharpen it as they would any frame.
+        if !(done == 0 && self.encoder.early_keyframe()) {
+            let (count, bytes) = crate::rate::refresh_budget(self.encoder.bitrate(), self.fps_cap.load(Relaxed));
+            if done >= count || self.refresh_bytes.load(Relaxed) >= bytes || self.tiny.load(Relaxed) >= 3 {
+                return;
+            }
+        }
+        self.refreshes.fetch_add(1, Relaxed);
+        self.encode_last(true);
+        self.schedule_idle_check();
+    }
+
+    /// Captures the picture that stands still once more, exactly, if that's wanted and hasn't
+    /// been done. All of them in full colour would each have to be converted by the encoder.
+    fn shoot(self: &Arc<Self>) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let of = self.generation.load(Relaxed);
+        if !self.exact.on.load(Relaxed) || self.exact.asked.swap(of + 1, Relaxed) == of + 1 {
+            return;
+        }
+        let Some(from) = self.exact.from.get() else { return };
+        let capture_us = self.pace.lock().unwrap().fresh_us;
+        let state = self.clone();
+        shot(&from.0, &from.1, move |picture| match picture {
+            Ok((width, height, bgra)) => {
+                // (Unless the screen has changed since: this may be either.)
+                if state.generation.load(Relaxed) == of {
+                    let picture = crate::lossless::RawFrame { width, height, bgra, capture_us };
+                    *state.exact.picture.lock().unwrap() = Some((of, Arc::new(picture)));
+                }
+            }
+            Err(e) => {
+                tracing::debug!("exact picture of stream {}: {e:#}", state.stream);
+                state.exact.asked.store(0, Relaxed);
+            }
+        });
+    }
+}
+
+/// A still picture, captured once more in full colour by a screenshot.
+#[derive(Default)]
+struct Exact {
+    on: std::sync::atomic::AtomicBool,
+    from: std::sync::OnceLock<ShotFrom>,
+    /// The generation after the one it was last asked for; 0: none.
+    asked: std::sync::atomic::AtomicU64,
+    /// The one there is, and its generation.
+    picture: std::sync::Mutex<Option<(u64, Arc<crate::lossless::RawFrame>)>>,
+}
+
+/// What to capture, and how.
+struct ShotFrom(Retained<SCContentFilter>, Retained<SCStreamConfiguration>);
+// Only read once made, but for the pointer's setter (`set_shows_cursor`).
+unsafe impl Send for ShotFrom {}
+unsafe impl Sync for ShotFrom {}
+
+/// Whether macOS takes screenshots of what a capture shows (14 and newer).
+pub fn takes_shots() -> bool {
+    objc2::runtime::AnyClass::get(c"SCScreenshotManager").is_some()
+}
+
+/// A picture of `filter`, as `config` has it (BGRA); `done` gets its size and pixels, on a
+/// thread of ScreenCaptureKit's.
+fn shot(filter: &SCContentFilter, config: &SCStreamConfiguration, done: impl Fn(Result<(usize, usize, Vec<u8>)>) + Send + 'static) {
+    let handler = RcBlock::new(move |sample: *mut CMSampleBuffer, err: *mut NSError| {
+        done(match unsafe { sample.as_ref() } {
+            Some(sample) => unsafe { sample.image_buffer() }
+                .and_then(|image| copy_bgra(&image))
+                .ok_or_else(|| anyhow!("no picture")),
+            None => Err(match unsafe { err.as_ref() } {
+                Some(e) => anyhow!("{}", e.localizedDescription()),
+                None => anyhow!("no screenshot"),
+            }),
+        });
+    });
+    unsafe {
+        objc2_screen_capture_kit::SCScreenshotManager::captureSampleBufferWithFilter_configuration_completionHandler(
+            filter,
+            config,
+            Some(&handler),
+        )
+    };
 }
 
 pub struct Ivars {
@@ -294,42 +446,18 @@ define_class!(
                 us => us,
             };
             let state = &ivars.state;
-            // Not in use yet: keep the picture, for when it is.
+            *state.last.lock().unwrap() = LastFrame(Some(image), capture_us);
+            // Not in use yet: it's kept for when it is.
             if !state.gate.is_open() {
                 state.unsent.store(true, Relaxed);
-                *state.last.lock().unwrap() = LastFrame(Some(image), capture_us);
                 return;
             }
             state.generation.fetch_add(1, Relaxed);
             state.refreshes.store(0, Relaxed);
             state.tiny.store(0, Relaxed);
             state.refresh_bytes.store(0, Relaxed);
-            // Over the frame-rate ceiling, or a viewer's link is full: keep the image, and
-            // send it later if it's the last (a held one goes as soon as there's room).
-            let fps = state.fps_cap.load(Relaxed);
-            let since = state.pace.since(capture_us);
-            let too_soon = fps > 0 && since < 900_000 / fps as u64;
-            let held = state.held();
-            if (too_soon && !state.encoder.keyframe_pending()) || held {
-                state.unsent.store(true, Relaxed);
-            } else {
-                state.unsent.store(false, Relaxed);
-                let at = state.pace.encoding(capture_us, false);
-                let pts = if at == capture_us { pts } else { unsafe { CMTime::new(at as i64, 1_000_000) } };
-                state.changed_us.store(at, Relaxed);
-                state.encoder.encode(&image, pts, at, false);
-            }
-            *state.last.lock().unwrap() = LastFrame(Some(image), capture_us);
-            if held {
-                state.schedule_check(crate::flow::HELD_POLL);
-            } else if too_soon && state.unsent.load(Relaxed) {
-                // Early by a little: it goes when its interval is up, unless a newer one comes
-                // first (not after the idle wait, which at 120 fps is ten frames).
-                let interval = 1_000_000 / fps.max(1) as u64;
-                state.schedule_check(std::time::Duration::from_micros(interval.saturating_sub(since).max(500)));
-            } else {
-                state.schedule_idle_check();
-            }
+            state.exact.picture.lock().unwrap().take();
+            state.send();
         }
     }
 
@@ -406,6 +534,9 @@ impl Capture {
     /// without restarting the stream.
     pub fn set_shows_cursor(&self, on: bool) {
         unsafe {
+            if let Some(from) = self.state.exact.from.get() {
+                from.1.setShowsCursor(on);
+            }
             self.config.setShowsCursor(on);
             self.stream.updateConfiguration_completionHandler(&self.config, None);
         }
@@ -525,13 +656,10 @@ impl Capture {
     /// new frames). With a keyframe pending, this delivers it even if the screen is static.
     pub fn refresh(&self) {
         let state = self.state.clone();
-        // A skipped (newer) image is news; otherwise it's the picture already sent.
         self.queue.exec_async(move || {
-            if !state.gate.is_open() {
-                return;
+            if state.gate.is_open() {
+                state.send_again();
             }
-            let fresh = state.unsent.swap(false, std::sync::atomic::Ordering::Relaxed);
-            state.encode_last(!fresh)
         });
     }
 
@@ -541,10 +669,25 @@ impl Capture {
         self.state.gate.open();
         let state = self.state.clone();
         self.queue.exec_async(move || {
-            let fresh = state.unsent.swap(false, std::sync::atomic::Ordering::Relaxed);
-            state.encode_last(!fresh);
+            state.send_again();
             state.schedule_idle_check();
         });
+    }
+
+    /// Has a still picture's exact pixels ready from now on (`read_bgra`), or no longer.
+    pub fn set_exact(&self, on: bool) {
+        use std::sync::atomic::Ordering::Relaxed;
+        if self.state.exact.on.swap(on, Relaxed) == on {
+            return;
+        }
+        if on {
+            // What stands still now too.
+            let state = self.state.clone();
+            self.queue.exec_async(move || state.schedule_idle_check());
+        } else {
+            self.state.exact.asked.store(0, Relaxed);
+            *self.state.exact.picture.lock().unwrap() = None;
+        }
     }
 
     /// Stops anything of this capture reaching viewers from now on.
@@ -562,14 +705,20 @@ impl Capture {
         self.state.generation.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// The last image as packed BGRA, if it was captured in full colour (BGRA).
-    pub fn read_bgra(&self) -> Option<crate::lossless::RawFrame> {
+    /// The last image as packed BGRA: if it was captured in full colour, or else once it has
+    /// stood still and been captured again (`set_exact`).
+    pub fn read_bgra(&self) -> Option<Arc<crate::lossless::RawFrame>> {
+        if let Some((of, picture)) = &*self.state.exact.picture.lock().unwrap()
+            && *of == self.generation()
+        {
+            return Some(picture.clone());
+        }
         let (image, capture_us) = {
             let last = self.state.last.lock().unwrap();
             (last.0.clone()?, last.1)
         };
         let (width, height, bgra) = copy_bgra(&image)?;
-        Some(crate::lossless::RawFrame { width, height, bgra, capture_us })
+        Some(Arc::new(crate::lossless::RawFrame { width, height, bgra, capture_us }))
     }
 
     /// ScreenCaptureKit ended this stream; only a new one brings frames back.
@@ -789,8 +938,7 @@ pub(crate) fn copy_bgra(image: &CVImageBuffer) -> Option<(usize, usize, Vec<u8>)
 
 /// A small picture of one display, for previews (ScreenCaptureKit screenshots: macOS 14+).
 pub fn screenshot(display_id: CGDirectDisplayID, max: [u32; 2]) -> Result<crate::lossless::RawFrame> {
-    use objc2_screen_capture_kit::SCScreenshotManager;
-    if objc2::runtime::AnyClass::get(c"SCScreenshotManager").is_none() {
+    if !takes_shots() {
         bail!("screenshots need macOS 14");
     }
     let display = list_displays()?
@@ -807,25 +955,9 @@ pub fn screenshot(display_id: CGDirectDisplayID, max: [u32; 2]) -> Result<crate:
         config.setShowsCursor(false);
     }
     let (tx, rx) = mpsc::channel();
-    let handler = RcBlock::new(move |sample: *mut CMSampleBuffer, err: *mut NSError| {
-        let result = match unsafe { sample.as_ref() } {
-            Some(sample) => unsafe { sample.image_buffer() }
-                .and_then(|image| copy_bgra(&image))
-                .ok_or_else(|| anyhow!("no picture")),
-            None => Err(match unsafe { err.as_ref() } {
-                Some(e) => anyhow!("{}", e.localizedDescription()),
-                None => anyhow!("no screenshot"),
-            }),
-        };
-        let _ = tx.send(result);
+    shot(&filter, &config, move |picture| {
+        let _ = tx.send(picture);
     });
-    unsafe {
-        SCScreenshotManager::captureSampleBufferWithFilter_configuration_completionHandler(
-            &filter,
-            &config,
-            Some(&handler),
-        )
-    };
     let (width, height, bgra) = rx.recv_timeout(std::time::Duration::from_secs(3))??;
     Ok(crate::lossless::RawFrame { width, height, bgra, capture_us: 0 })
 }
@@ -1072,7 +1204,7 @@ pub fn start(
     gate: Arc<Gate>,
     fps_cap: Arc<std::sync::atomic::AtomicU32>,
     audio: Option<Arc<std::sync::Mutex<Packetizer>>>,
-    // Full colour: for the 4:2:2 encoder, or for lossless refreshes (sharp text).
+    // Every picture in full colour, for lossless refreshes where macOS takes no screenshots.
     bgra: bool,
     // Capture in Display P3 (a wide-colour display) instead of sRGB.
     p3: bool,
@@ -1114,16 +1246,12 @@ pub fn start(
             )
         }
     };
-    let config = unsafe { SCStreamConfiguration::new() };
-    unsafe {
+    // What's captured and how it looks: the same for the stream and an exact picture of it.
+    let looks = |format| unsafe {
+        let config = SCStreamConfiguration::new();
         config.setWidth(width);
         config.setHeight(height);
-        config.setMinimumFrameInterval(CMTime::new(1, fps));
-        config.setPixelFormat(if bgra || encoder.wants_bgra() {
-            PIXEL_FORMAT_BGRA
-        } else {
-            PIXEL_FORMAT_420V
-        });
+        config.setPixelFormat(format);
         if p3 {
             config.setColorSpaceName(objc2_core_graphics::kCGColorSpaceDisplayP3);
         }
@@ -1137,6 +1265,16 @@ pub fn start(
                 objc2_core_foundation::CGSize::new(b.size.width, b.size.height - top),
             ));
         }
+        config
+    };
+    let format = if bgra || encoder.wants_bgra() { PIXEL_FORMAT_BGRA } else { PIXEL_FORMAT_420V };
+    let config = looks(format);
+    let exact = Exact::default();
+    if format != PIXEL_FORMAT_BGRA && takes_shots() {
+        let _ = exact.from.set(ShotFrom(filter.clone(), looks(PIXEL_FORMAT_BGRA)));
+    }
+    unsafe {
+        config.setMinimumFrameInterval(CMTime::new(1, fps));
         // One buffer is held as the last frame, so leave the pool room for new ones.
         config.setQueueDepth(4);
         config.setCapturesAudio(captures_audio);
@@ -1152,9 +1290,13 @@ pub fn start(
         stream,
         last: std::sync::Mutex::new(LastFrame(None, 0)),
         fps_cap,
-        pace: Pace::default(),
+        pace: Default::default(),
         generation: Default::default(),
         unsent: Default::default(),
+        again: Default::default(),
+        busy_us: Default::default(),
+        check: Default::default(),
+        exact,
         refreshes: Default::default(),
         tiny: Default::default(),
         refresh_bytes: Default::default(),
@@ -1229,14 +1371,39 @@ mod tests {
 
     #[test]
     fn a_refinement_doesnt_hold_back_the_next_change() {
-        let pace = Pace::default();
-        assert_eq!(pace.encoding(1_000_000, false), 1_000_000);
-        assert_eq!(pace.since(1_010_000), 10_000, "the ceiling still counts from the last change");
+        let (mut pace, every) = (Pace::default(), 33_333);
+        assert_eq!(pace.encoding(1_000_000, 1_000_000, every, false), 1_000_000);
+        assert_eq!(pace.wait(1_010_000, every), 23_333, "the ceiling counts from the last change");
         // Refined 200 ms later; a change captured 2 ms before that arrives just after.
-        assert_eq!(pace.encoding(1_200_000, true), 1_200_000);
-        assert_eq!(pace.since(1_198_000), 198_000);
-        assert_eq!(pace.encoding(1_198_000, false), 1_200_001, "times given to the encoder only go up");
-        assert_eq!(pace.encoding(1_230_000, false), 1_230_000);
+        assert_eq!(pace.encoding(1_200_000, 1_200_000, every, true), 1_200_000);
+        assert_eq!(pace.wait(1_200_001, every), 0);
+        assert_eq!(pace.encoding(1_198_000, 1_200_001, every, false), 1_200_001, "times given to the encoder only go up");
+        assert_eq!(pace.encoding(1_234_000, 1_234_000, every, false), 1_234_000);
+    }
+
+    #[test]
+    fn pictures_go_on_a_steady_beat_whatever_the_displays_own() {
+        // A 164 Hz display, 60 a second asked for: every third picture alone would be 55.
+        for (hz, fps, least) in [(164.0, 60, 59), (120.0, 60, 59), (60.0, 60, 59), (144.0, 120, 115), (60.2, 60, 59)] {
+            let (mut pace, every, mut sent, mut timer) = (Pace::default(), 1_000_000 / fps, 0, None);
+            let mut shown = 0u64;
+            for now in (1_000_000..11_000_000u64).step_by(100) {
+                let new = shown as f64 * 1e6 / hz + 1e6 <= now as f64;
+                shown += new as u64;
+                if new || timer.is_some_and(|t| t <= now) {
+                    timer = None;
+                    match pace.wait(now, every) {
+                        0 => {
+                            pace.encoding(now, now, every, false);
+                            sent += 1;
+                        }
+                        wait => timer = Some(now + wait),
+                    }
+                }
+            }
+            let rate = sent / 10;
+            assert!((least..=fps + 1).contains(&rate), "{hz} Hz, {fps} asked: {rate}");
+        }
     }
 
     #[test]

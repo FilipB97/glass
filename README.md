@@ -47,7 +47,7 @@ And the viewer is just a web page. No app to install, no account to create.
 ### Picture and speed
 - **Feels local.** Hardware encode and decode, WebTransport datagrams, no buffering: about 20 ms.
 - **Up to 120 fps and true colour.** ProMotion iPads and fast monitors get up to 120 fps; Display P3 from a wide-colour Mac display stays P3.
-- **Sharp text.** A per-viewer mode for code and documents: native size, HEVC 4:2:2 while things move, and a lossless full-colour (4:4:4) picture once the screen is still.
+- **Sharp text.** A per-viewer mode for code and documents: native size, full colour (HEVC 4:4:4) while things move, and a lossless picture once the screen is still.
 - **Every display.** Switch screens from live previews along the bottom, or show them all side by side, arranged like your desk.
 - **Your device as a second display.** Turn an iPad or laptop into one more display beside the Mac, Retina and all, like Sidecar with nothing to install. Or reshape the Mac's desktop to fit your screen.
 - **Steady on bad Wi-Fi.** Adapts bitrate, reconnects after sleep or tab suspension, never shows a corrupted frame, and asks for a smaller picture when your device struggles.

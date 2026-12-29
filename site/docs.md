@@ -38,7 +38,7 @@ Features:
 - **Links with limits.** View-only, no files, no clipboard, a time limit, ask the person at the computer first, or require a passkey (Face ID, Touch ID or a security key) every time.
 - **Helping someone.** Chat, drawing on the screen (shown on the computer too), a privacy screen that blanks the computer and blocks its own keyboard and mouse, and a connection history.
 - **Quick support.** Someone without Glass pastes one line (`curl -fsSL glassdesk.dev/help | sh`) and reads you a code; you type it at glassdesk.dev/help and connect once they allow it. Nothing stays installed afterwards.
-- **Sharp text.** A per-viewer mode for code and documents: native size, finer frames, HEVC 4:2:2 colour while things move and a lossless full-colour (4:4:4) picture once the screen is still.
+- **Sharp text.** A per-viewer mode for code and documents: native size, finer frames, full colour (HEVC 4:4:4) while things move and a lossless picture once the screen is still.
 - **One window.** Stream a single app's window instead of the whole display (macOS).
 - **Terminal and ports.** A shell on the computer inside the viewer, and its local web servers (`/fwd/3000/`) opened from your tailnet.
 - **Recording.** Record sessions to MP4 on the computer, per session or always, each display shown to its own file.
@@ -501,7 +501,7 @@ Everything else, including ⌘C, ⌘V, ⌘Q, ⌘W, and arrows, works directly fr
 
 ### Sharp text
 
-Turn on **Displays › Sharp text** when reading code or documents. The display streams at its native size with fewer but finer frames, in HEVC 4:2:2 colour where the Mac's encoder and the browser allow it, so coloured text keeps its edges. Once the screen stops changing, Glass sends a lossless full-colour (4:4:4) picture of it, so still text is pixel-exact; the next change resumes video. It's per viewer and remembered per computer. Elsewhere, `glass config hevc on` uses HEVC for everyone when every connected viewer can decode it.
+Turn on **Displays › Sharp text** when reading code or documents. The display streams at its native size with finer frames, and from a Mac in full colour (HEVC 4:4:4), so coloured text keeps its edges. That needs every connected viewer to decode it: the Glass app on a Mac and Chrome do, and show it; Safari shows less of the colour. During a recording it's H.264 without it. Once the screen stops changing, Glass sends a lossless picture of it, so still text is pixel-exact; the next change resumes video. It's per viewer and remembered per computer. Elsewhere, `glass config hevc on` uses HEVC for everyone when every connected viewer can decode it.
 
 ## Console
 
@@ -616,12 +616,12 @@ Files:
 ## How it works
 
 - **Capture:** ScreenCaptureKit, zero-copy IOSurface frames, only when the screen changes. A static screen costs nothing.
-- **Encode:** VideoToolbox hardware H.264 (HEVC when enabled and every viewer can decode it; 4:2:2 for Sharp text) in low-latency rate-control mode, with no B-frames. Keyframes are sent on demand (new viewer or detected loss) and at least every 900 frames.
+- **Encode:** VideoToolbox hardware H.264 (HEVC when enabled and every viewer can decode it; HEVC 4:4:4 for Sharp text) in low-latency rate-control mode, with no B-frames. Keyframes are sent on demand (new viewer or detected loss) and at least every 900 frames.
 - **Transport:** WebTransport (HTTP/3 over QUIC). Video and audio travel as unreliable datagrams, so a lost packet never blocks newer ones. Input, control, clipboard, and files use reliable streams.
 - **Decode and render:** WebCodecs hardware decoding in a Web Worker, drawn to an OffscreenCanvas. The page's main thread only handles input.
 - **Audio:** 48 kHz PCM in 5 ms packets, played through an AudioWorklet with a ~40 ms jitter buffer.
 - **Integrity and recovery:** each frame carries a checksum; corrupted or incomplete frames are never decoded. The client requests a keyframe and recovers within a fraction of a second. If the browser's hardware decoder misbehaves, Glass falls back to more conservative decoder settings and remembers the choice.
-- **Lossless refresh:** in Sharp text, once the screen is still, a PNG of the full frame (full 4:4:4 colour) is drawn over the video until the next change.
+- **Lossless refresh:** in Sharp text, once the screen is still, a PNG of the full frame is drawn over the video until the next change.
 - **Clock sync:** NTP-style ping/pong over datagrams, used for the live latency display.
 
 ## Linux host (beta)
@@ -635,7 +635,7 @@ The same one-liner installs Glass on Linux x86_64 and ARM64 (aarch64), on Waylan
 - **Clipboard:** `wl-copy` / `wl-paste` (wl-clipboard).
 - **Audio:** the default output's monitor, through PipeWire. The viewer's microphone appears as a "Glass microphone" input while it's on.
 - **Controllers:** game controllers on the viewing device appear as a virtual Xbox 360 controller through `/dev/uinput`.
-- **Sharp text:** the lossless full-colour refresh works on Linux; HEVC 4:2:2 is macOS only.
+- **Sharp text:** the lossless refresh works on Linux; HEVC 4:4:4 is macOS only.
 - **Background service:** a systemd user unit (`~/.config/systemd/user/glass.service`) tied to the graphical session. Logs: `journalctl --user -u glass` and `~/.local/state/glass/`. Without systemd (MX Linux with SysVinit, Void, Artix…), an XDG autostart entry (`~/.config/autostart/glass.desktop`) runs `glass supervise` when you log in to the desktop, which keeps Glass running until the session ends; its log is `~/.local/state/glass/supervisor.log`. Your desktop needs to run autostart entries (a bare window manager may not), and Glass can't keep the computer from sleeping there.
 - **Tailscale:** non-root users need to be Tailscale operators to fetch HTTPS certificates; setup offers to run `sudo tailscale set --operator=$USER`.
 

@@ -128,9 +128,9 @@ pub trait VideoSource: Send + Sync {
     fn windows(&self) -> anyhow::Result<Vec<WindowInfo>> {
         Ok(Vec::new())
     }
-    /// Encode in HEVC (`true`) or H.264; returns the codec now in use.
-    fn set_hevc(&self, _hevc: bool) -> bool {
-        false
+    /// Encodes in this; returns what's now in use.
+    fn set_codec(&self, _codec: crate::codec::Codec) -> crate::codec::Codec {
+        Default::default()
     }
     /// The latest captured picture of stream `stream`, in full colour, for lossless refresh
     /// (`None` when it isn't captured in full colour). May block briefly.
@@ -161,12 +161,8 @@ pub trait VideoSource: Send + Sync {
     fn supports_lossless(&self) -> bool {
         false
     }
-    /// Sharp text: HEVC 4:2:2 instead of 4:2:0 while HEVC is on; returns whether it's in use.
-    fn set_rext(&self, _on: bool) -> bool {
-        false
-    }
-    /// Can this source encode HEVC 4:2:2 (Range Extensions)?
-    fn supports_rext(&self) -> bool {
+    /// Can this source encode HEVC with colour as large as the picture (4:4:4)?
+    fn supports_full_colour(&self) -> bool {
         false
     }
     /// Can this source encode HEVC at all?

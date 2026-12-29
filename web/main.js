@@ -61,6 +61,8 @@ const DECODER_STEP_KEY = 'glass.decoderStep';
 // A video decoder chosen for this device: ?decoder=hw-lowlatency|hw|sw|auto (kept),
 // ?decoder=default to go back to choosing automatically.
 const DECODER_KEY = 'glass.decoder';
+// What HEVC 4:4:4 comes to in this browser, as it is now: "<user agent>\n<video-stream.js's word>".
+const FULL_COLOUR_KEY = 'glass.fullColour';
 const DECODER_CHOICES = ['hw-lowlatency', 'hw', 'sw', 'auto'];
 {
   const asked = new URLSearchParams(location.search).get('decoder');
@@ -274,7 +276,7 @@ let features = {};
 let sharpWanted = storage((s) => s.getItem(SHARP_KEY)) === '1';
 let lowData = storage((s) => s.getItem(LOW_DATA_KEY)) === '1';
 let sharpPending = false; // to ask for once the first picture is up
-let sharpMode = 'off'; // what the host is doing: 'off', 'sharp' or '4:2:2'
+let sharpMode = 'off'; // what the host is doing: 'off', 'sharp' or '4:4:4'
 let deniedMsg; // why the host last turned us away
 let deniedToast; // its "Ask again"
 let passToast; // "You're in", taken back if the person at the computer says no
@@ -953,6 +955,7 @@ worker.postMessage({
   // bench/ only: read the test host's frame marker (see bench.js).
   bench: storage((s) => s.getItem('glass.bench')) === '1',
   decoder: storage((s) => s.getItem(DECODER_KEY)) ?? null,
+  fullColour: storage((s) => s.getItem(FULL_COLOUR_KEY))?.split(`${navigator.userAgent}\n`)[1],
 }, rtcPort ? [rtcPort] : []);
 armMachineTimeout();
 showStatus('connecting', 'Connecting', machineName(currentHost));
@@ -1126,6 +1129,9 @@ const onWorker = ({ data }) => {
     case 'bench':
       // One second of the bench probe, for bench/run.mjs to collect.
       (window.glassBench ??= []).push(data);
+      break;
+    case 'fullColour':
+      storage((s) => s.setItem(FULL_COLOUR_KEY, `${navigator.userAgent}\n${data.is}`));
       break;
     case 'decoderStep':
       storage((s) => s.setItem(DECODER_STEP_KEY, String(data.step)));
@@ -1662,7 +1668,7 @@ function renderHud(d) {
   latency.className = latencyClass(d.latencyAvg);
   latency.textContent = `${d.latencyAvg.toFixed(1)} ms`;
   const lines = [
-    hudLine(host, `  ${status}  ${codec}${sharpMode === 'off' ? '' : ` · ${d.holding ? '4:4:4' : sharpMode}`}  ${videoSizes.filter(Boolean).join(' + ')}`),
+    hudLine(host, `  ${status}  ${codec}${sharpMode === 'off' ? '' : ` · ${d.holding ? 'lossless' : sharpMode}`}  ${videoSizes.filter(Boolean).join(' + ')}`),
     hudLine('latency ', latency, ` (max ${d.latencyMax.toFixed(1)})  rtt ${d.rtt.toFixed(1)} ms`),
     hudLine(
       `${d.fps} fps  ${d.mbps.toFixed(1)} Mbps` + (targetMbps ? ` (target ${targetMbps.toFixed(0)})` : '') + `  dropped ${d.dropped}`,

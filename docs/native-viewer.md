@@ -19,7 +19,7 @@ host saw. On 2026-11-10 all 28 passed on a Mac and on Windows 11 (Arm VM, x64 bu
 |---|---|---|
 | Video, H.264 | Mac: VideoToolbox into IOSurfaces GPUI draws as they are. Windows: OpenH264 | selftest `connect`; live Mac host from the Mac and from Windows |
 | HEVC | Mac: VideoToolbox. Windows: Media Foundation, on the GPU (DXVA) when the decoder takes it, else software. Offered only once a sample frame decodes | `glass viewer-codecs`; `decodes_every_codec` (ignored test, real VideoToolbox); live Mac host from Windows |
-| Sharp text, HEVC 4:2:2 | Same rule (Mac: encode-and-decode probe; Windows: a checked-in 4:2:2 frame) | `viewer-probe --sharp` against a live Mac host with `hevc` on, from the Mac and from Windows (host logged "HEVC 4:2:2") |
+| Sharp text, HEVC 4:4:4 | Same rule (a checked-in 4:4:4 frame). A Mac's window shows every pixel's own colour (`viewer/double.rs`); iPhone and Windows take it and show 4:2:0, so it isn't sent for them alone | `sharp_text_keeps_the_colour_of_every_pixel` (ignored test, real VideoToolbox); a `glass --test` host with `GLASS_TEST_HEVC=1`, from the Mac; not checked on an iPhone or on Windows |
 | Sharp text, lossless pictures | PNG overlays until the screen changes | selftest `sharp text, lossless pictures` |
 | Loss repair, keyframe requests, frame acks | Same rules as `video-stream.js` | unit tests `viewer::assemble` |
 | Every display, one or all side by side | Display menu; laid out as arranged | selftest `one display`, `all displays side by side` |
@@ -70,6 +70,10 @@ Pencil, trackpad mode and the on-screen keyboard don't apply on a Mac or Windows
 - No lag on the pointer: a Mac draws the host's cursor shapes itself.
 - No copy between decoder and screen on a Mac.
 - Copy and paste with nothing to press.
+- Scrolling and typing show before the computer answers (Mac): what scrolls moves at once, and letters are there at
+  once, drawn in the newest picture until the real one comes (`viewer/ahead/`). … › This device turns it off.
+- Each display in a window of its own (Displays › Separate windows). On as many screens as the other computer has,
+  each goes to the one in its place; full screen fills them all, and a drag goes on from one into another.
 - Several computers open at once, switched from the sidebar; hidden ones pause their video.
 - Settings remembered per computer.
 
@@ -78,6 +82,6 @@ Pencil, trackpad mode and the on-screen keyboard don't apply on a Mac or Windows
 - `glass viewer-selftest <test host> --token …` drives every feature against a `glass --test` host.
 - `glass viewer-probe <address or link>` connects without a window (`--input`, `--sharp`, `--click x,y`, `--keys`, `--save shot.png`).
 - `glass viewer-codecs`, `glass viewer-gamepad`, `glass viewer-confirm`: what this computer decodes, which controllers it reads, the passkey prompt.
-- `GLASS_APP_CONNECT=<address or link>` opens the app straight into a session; `GLASS_APP_PANELS` opens panels and menus (`agent`, `camera`, `displays`, …), and `full,bar` lays the window out as in full screen.
+- `GLASS_APP_CONNECT=<address or link>` opens the app straight into a session; `GLASS_APP_PANELS` opens panels and menus (`agent`, `camera`, `displays`, …), `split` gives each display its window, and `full,bar` lays the window out as in full screen.
 - `GLASS_VIEWER_RESOLVE=name=ip` reaches a host by name at an address (its certificate still matches).
 - `GLASS_VIEWER_DEBUG=1` (or a file path) logs each step of connecting.
