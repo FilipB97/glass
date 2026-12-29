@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 use super::remote_chats::{self, ChatsView};
 use super::ui::{self, I};
 use crate::unlock::passkey::Ask;
-use crate::viewer::{Session, Status, Stream, Target, keys, passkey, unlock};
+use crate::viewer::{Lossless, Session, Status, Stream, Target, keys, passkey, unlock};
 
 /// Asks the window to close the viewer (the Disconnect button).
 pub struct Disconnect;
@@ -194,6 +194,9 @@ pub struct RemoteView {
     bar: bool,
     /// The toolbar is put away in a window too, behind its tab.
     bar_hidden: bool,
+    /// What's scrolled and typed shows before the computer answers.
+    #[cfg(target_os = "macos")]
+    ahead: bool,
     /// The other computers open in this window.
     others: Vec<(String, Target)>,
     cursors: crate::viewer::sys::Cursors,
@@ -378,6 +381,10 @@ impl RemoteView {
         });
         let focus = cx.focus_handle();
         let every = crate::viewer::prefs::load(crate::viewer::prefs::EVERY);
+        #[cfg(target_os = "macos")]
+        let ahead = every.ahead.unwrap_or(true);
+        #[cfg(target_os = "macos")]
+        session.viewer.set_ahead(ahead);
         let (send, dns) = (session.control_sender(), session.target.dns.clone());
         let chats = cx.new(|cx| ChatsView::new(send, dns, window, cx));
         let chat_input = cx.new(|cx| InputState::new(window, cx).placeholder("Message everyone on this computer…"));
@@ -446,6 +453,8 @@ impl RemoteView {
             filled: false,
             bar: false,
             bar_hidden: every.bar_hidden.unwrap_or(false),
+            #[cfg(target_os = "macos")]
+            ahead,
             others: Vec::new(),
             cursors: Default::default(),
             over_picture: false,
@@ -1229,6 +1238,13 @@ impl RemoteView {
         groups.push((
             Some("This device".into()),
             vec![
+                #[cfg(target_os = "macos")]
+                SheetRow::new("Instant scrolling and typing", "Shown here before the computer answers", Trail::Switch(self.ahead), |v, _, _| {
+                    v.ahead = !v.ahead;
+                    v.session.viewer.set_ahead(v.ahead);
+                    let on = v.ahead;
+                    crate::viewer::prefs::update(crate::viewer::prefs::EVERY, |p| p.ahead = Some(on));
+                }),
                 SheetRow::new("Capture mouse", format!("For games · {} releases", crate::viewer::sys::RELEASE_HINT), Trail::Switch(relative), |v, window, cx| {
                     if !v.captured() {
                         v.toggle_capture(window, cx);
@@ -2565,8 +2581,12 @@ impl Render for RemoteView {
         let mut keep = HashMap::new();
         for (i, r) in self.layout() {
             let local = Bounds::new(point(r.origin.x - origin.x, r.origin.y - origin.y), r.size);
-            if let Some(pic) = viewer.picture(i) {
-                // A Mac draws the decoder's IOSurface as it is; Windows, the decoded image.
+            // A Mac draws the decoder's IOSurface as it is; Windows, the decoded image.
+            #[cfg(target_os = "macos")]
+            let (pic, ahead) = viewer.screen(i).map_or((None, None), |(p, part)| (Some(p), part));
+            #[cfg(windows)]
+            let (pic, ahead) = (viewer.picture(i), None::<[f32; 4]>);
+            if let Some(pic) = pic {
                 #[cfg(target_os = "macos")]
                 let picture = surface(pic.0).object_fit(ObjectFit::Fill);
                 #[cfg(windows)]
@@ -2579,9 +2599,14 @@ impl Render for RemoteView {
                 };
                 area = area.child(picture.absolute().left(local.origin.x).top(local.origin.y).w(local.size.width).h(local.size.height));
             }
+            // (Not where something was drawn since.)
+            let drawn_over = |l: &Lossless| ahead.is_some_and(|[x0, y0, x1, y1]| {
+                let (w, h) = (l.fw as f32, l.fh as f32);
+                (l.x as f32) < x1 * w && (l.x + l.w) as f32 > x0 * w && (l.y as f32) < y1 * h && (l.y + l.h) as f32 > y0 * h
+            });
             for (l, on) in lossless.iter().filter(|(l, _)| l.stream == i && l.fw > 0 && l.fh > 0) {
                 let key = Arc::as_ptr(&l.png) as usize;
-                if !on {
+                if !on || drawn_over(l) {
                     // Under the video for now: kept decoded for when it's back on top.
                     keep.extend(self.lossless_images.get(&key).map(|image| (key, image.clone())));
                     continue;
@@ -2598,6 +2623,10 @@ impl Render for RemoteView {
                         .h(px(l.h as f32 * sy)),
                 );
             }
+        }
+        #[cfg(target_os = "macos")]
+        if viewer.restless() {
+            window.request_animation_frame();
         }
         for image in std::mem::replace(&mut self.lossless_images, keep).into_values() {
             if !self.lossless_images.values().any(|i| i.id == image.id) {
