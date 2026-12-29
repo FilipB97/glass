@@ -2,6 +2,14 @@
 
 What changed in each release of Glass. `glass update` (or the Glass app) installs the newest; every build is on [GitHub Releases](https://github.com/Ntarasiuk/glass/releases).
 
+## 0.29.1
+
+December 28, 2026
+
+### Mac
+
+- **The Glass app no longer closes by itself when it connects to another computer.** On a Mac, 0.29.0 did that every time. Thanks to @burakodabas for [reporting it](https://github.com/Ntarasiuk/glass/issues/379).
+
 ## 0.29.0
 
 December 28, 2026
