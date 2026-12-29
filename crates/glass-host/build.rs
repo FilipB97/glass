@@ -69,6 +69,13 @@ fn speech() {
     println!("cargo:rustc-link-search=native={}", toolchain.display());
     // Only those it uses: some it names came with later systems.
     println!("cargo:rustc-link-arg=-Wl,-dead_strip_dylibs");
+    // That also drops a framework whose classes are only looked up by name, and asking for a class
+    // that isn't there ends the program. Needing one class from each keeps them: these are the ones
+    // Glass (and GPUI) use that way. (`-needed_framework` does nothing here: the linker goes by the
+    // first mention, which is the crates' own `-framework`.)
+    for class in ["CAMetalLayer", "CWWiFiClient", "GCController", "LAContext"] {
+        println!("cargo:rustc-link-arg-bin=glass-host=-Wl,-u,_OBJC_CLASS_$_{class}");
+    }
     // Rust builds for macOS 11, where Swift's concurrency wasn't part of the system yet, so the
     // linker leaves finding it to the program. It's here on every Mac Glass runs on (13 and up).
     println!("cargo:rustc-link-arg=-Wl,-rpath,/usr/lib/swift");
