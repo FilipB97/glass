@@ -17,6 +17,15 @@ nonisolated struct Arrangement: Equatable, Sendable {
 
     struct Edges: Equatable, Sendable {
         var top: CGFloat = 0, leading: CGFloat = 0, bottom: CGFloat = 0, trailing: CGFloat = 0
+
+        enum Side: Sendable { case leading, trailing }
+        /// The side where the system keeps the camera, the time and apps' buttons (iPhone Duo).
+        /// Other iPhones on their side keep both sides equally clear.
+        var strip: Side? {
+            guard max(leading, trailing) >= 44, abs(leading - trailing) >= 30 else { return nil }
+            return leading > trailing ? .leading : .trailing
+        }
+        var stripWidth: CGFloat { strip == nil ? 0 : max(leading, trailing) }
     }
 
     static let headerHeight: CGFloat = 52
@@ -27,20 +36,24 @@ nonisolated struct Arrangement: Equatable, Sendable {
 
     /// `fold`: where the device is bent right now. `keyboard`: how far up it comes, from the bottom edge.
     /// `padOnly`: the computer's own screen is in sight, so there's no picture here.
+    /// `aside`: the controls have the strip at the side, so there's no header and no row of buttons.
+    /// `bare`: they're hidden, and the picture may have the strip too.
     /// `fill`: the picture as large as makes sense, even if not all of it shows at once.
-    static func of(_ size: CGSize, edges: Edges, aspect: CGFloat, fold: CGRect? = nil, keyboard: CGFloat = 0, fill: Bool = false, padOnly: Bool = false) -> Arrangement {
+    static func of(_ size: CGSize, edges: Edges, aspect: CGFloat, fold: CGRect? = nil, keyboard: CGFloat = 0, fill: Bool = false, padOnly: Bool = false, aside: Bool = false, bare: Bool = false) -> Arrangement {
         let whole = CGRect(origin: .zero, size: size)
         let left = edges.leading, width = size.width - edges.leading - edges.trailing
-        let top = edges.top + headerHeight
+        let top = aside ? max(edges.top, gap) : edges.top + headerHeight
+        let header = aside ? nil : CGRect(x: left, y: edges.top, width: width, height: headerHeight)
         let foot = size.height - max(edges.bottom, gap)
         let free = keyboard > 0 ? size.height - keyboard - gap : foot
 
         if padOnly {
-            let under = CGRect(x: left, y: top + gap, width: width, height: max(0, free - top - gap))
+            let start = aside ? top : top + gap
+            let under = CGRect(x: left, y: start, width: width, height: max(0, free - start))
             return Arrangement(
                 picture: CGRect(x: left, y: top, width: width, height: 0),
-                header: CGRect(x: left, y: edges.top, width: width, height: headerHeight),
-                deck: under, buttons: keyboard == 0 && under.height > leastDeck, centre: under
+                header: header,
+                deck: under, buttons: !aside && keyboard == 0 && under.height > leastDeck, centre: under
             )
         }
 
@@ -50,9 +63,9 @@ nonisolated struct Arrangement: Equatable, Sendable {
             let under = CGRect(x: left, y: fold.maxY + gap, width: width, height: free - fold.maxY - gap)
             return Arrangement(
                 picture: picture,
-                header: CGRect(x: left, y: edges.top, width: width, height: headerHeight),
+                header: header,
                 deck: under.height >= leastPad ? under : nil,
-                buttons: keyboard == 0,
+                buttons: !aside && keyboard == 0,
                 covered: max(0, picture.maxY - free),
                 centre: picture
             )
@@ -72,9 +85,9 @@ nonisolated struct Arrangement: Equatable, Sendable {
             }
             return Arrangement(
                 picture: CGRect(x: left, y: top, width: width, height: height),
-                header: CGRect(x: left, y: edges.top, width: width, height: headerHeight),
+                header: header,
                 deck: under > 0 ? CGRect(x: left, y: top + height + gap, width: width, height: under) : nil,
-                buttons: keyboard == 0,
+                buttons: !aside && keyboard == 0,
                 centre: CGRect(x: left, y: edges.top, width: width, height: free - edges.top)
             )
         }
@@ -84,6 +97,11 @@ nonisolated struct Arrangement: Equatable, Sendable {
         if let fold, fold.height > fold.width, fold.minX > left + 200, left + width - fold.maxX > 200 {
             centre = CGRect(x: fold.maxX, y: centre.minY, width: left + width - fold.maxX, height: centre.height)
         }
-        return Arrangement(picture: whole, covered: keyboard, centre: centre)
+        var picture = whole
+        if aside, !bare {
+            picture.size.width -= edges.stripWidth
+            if edges.strip == .leading { picture.origin.x = edges.leading }
+        }
+        return Arrangement(picture: picture, covered: keyboard, centre: centre)
     }
 }

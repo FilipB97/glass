@@ -16,7 +16,7 @@ struct MoreButton<Face: View>: View {
         Button { open = true } label: { face }
             .accessibilityLabel("More")
             .popover(isPresented: $open) {
-                MorePanel(menu: menu, sheet: sheet, low: height == .compact) { act in
+                MorePanel(menu: menu, sheet: sheet, low: height == .compact, turns: !(width == .regular && height == .regular)) { act in
                     next = act
                     open = false
                 }
@@ -53,6 +53,8 @@ private struct MorePanel: View {
     let sheet: Bool
     /// Little height: the tools and switches still fit without scrolling.
     let low: Bool
+    /// An open iPhone Duo is turned by hand: its inner display doesn't do it for an app.
+    let turns: Bool
     /// Closes the panel, then does it.
     let choose: (@escaping () -> Void) -> Void
     @Environment(\.dynamicTypeSize) private var type
@@ -125,7 +127,7 @@ private struct MorePanel: View {
                 // (It moves the button this hangs on.)
                 Switch(name: "Trackpad only", symbol: "rectangle.and.hand.point.up.left.fill", on: session.padOnly) { choose { session.padOnly.toggle() } }
             }
-            if UIDevice.current.userInterfaceIdiom == .phone {
+            if turns, UIDevice.current.userInterfaceIdiom == .phone {
                 let sideways = UIApplication.shared.scene?.effectiveGeometry.interfaceOrientation.isLandscape == true
                 Switch(name: "Rotate", symbol: sideways ? "rectangle.portrait.rotate" : "rectangle.landscape.rotate", on: nil) { choose { session.turn(sideways: !sideways) } }
             }
