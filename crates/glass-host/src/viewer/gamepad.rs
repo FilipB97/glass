@@ -314,6 +314,13 @@ fn diff(pad: u8, last: Option<State>, now: Option<State>, send: &dyn Fn(InputEve
 mod tests {
     use super::*;
 
+    /// A Mac build can leave out a framework whose classes are only looked up by name (build.rs).
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn controllers_can_be_read() {
+        read_all();
+    }
+
     #[test]
     fn only_changes_go() {
         let sent = std::cell::RefCell::new(Vec::new());
