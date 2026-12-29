@@ -19,6 +19,7 @@ use glass_proto::InputEvent;
 use serde_json::{Value, json};
 
 use super::remote_chats::{self, ChatsView};
+use super::remote_panes::{self, Area, Keys, Panes, Place};
 use super::ui::{self, I};
 use crate::unlock::passkey::Ask;
 use crate::viewer::{Lossless, Session, Status, Stream, Target, keys, passkey, unlock};
@@ -170,13 +171,20 @@ struct Transfer {
 }
 
 pub struct RemoteView {
-    session: Session,
+    pub(super) session: Session,
     focus: FocusHandle,
-    /// Where the picture area is in the window (from the last paint).
-    bounds: Bounds<Pixels>,
+    /// Where the picture area is in the window (from the last paint), and that on the desktop.
+    pub(super) bounds: Bounds<Pixels>,
+    pub(super) corner: Point<Pixels>,
     /// The viewport last sent, in device pixels.
-    sent_viewport: Vec<[u32; 2]>,
-    scale: f32,
+    pub(super) sent_viewport: Vec<[u32; 2]>,
+    pub(super) scale: f32,
+    /// Each display in a window of its own, this one among them.
+    pub(super) split: Option<Panes>,
+    /// The window a mouse button is held in.
+    pub(super) held: Option<Place>,
+    /// Whether this window is in front, and the picture has the keyboard.
+    pub(super) keys_here: Keys,
     /// Keys go to the other computer through the event tap (system shortcuts included).
     capture: Option<crate::viewer::sys::KeyCapture>,
     /// Take the keyboard whenever the picture has focus.
@@ -237,7 +245,7 @@ pub struct RemoteView {
     chats: Entity<ChatsView>,
     update: Option<String>,
     transfer: Option<Transfer>,
-    dragging_files: bool,
+    dragging_files: Option<Place>,
     /// The side panel: chat or the file browser.
     panel: Panel,
     terminal: Option<Entity<super::remote_term::TermView>>,
@@ -263,7 +271,7 @@ pub struct RemoteView {
     current: Option<(String, u8, Vec<[f32; 2]>, std::time::Instant)>,
     stroke_seq: u32,
     /// On screen (not behind a page or another session).
-    visible: bool,
+    pub(super) visible: bool,
     /// Live previews of each display along the bottom, to switch with.
     previews: bool,
     thumbs: HashMap<u32, Arc<Image>>,
@@ -347,7 +355,7 @@ impl RemoteView {
         let previews = cx.spawn(async move |this, cx| {
             loop {
                 let Ok(()) = this.update(cx, |v, _| {
-                    if v.visible && v.previews && (!v.full_screen || v.bar) && v.session.viewer.displays().len() > 1 && v.session.viewer.status() == Status::Live {
+                    if v.visible && v.previews && !v.elsewhere() && (!v.full_screen || v.bar) && v.session.viewer.displays().len() > 1 && v.session.viewer.status() == Status::Live {
                         v.session.control(json!({ "t": "thumbs" }));
                     }
                 }) else { break };
@@ -372,7 +380,7 @@ impl RemoteView {
                 let any = crate::viewer::sys::Pads::any();
                 cx.background_executor().timer(Duration::from_millis(if any { 8 } else { 1000 })).await;
                 let Ok(()) = this.update_in(cx, |v, window, _| {
-                    if v.visible && window.is_window_active() && v.feature("gamepad") {
+                    if (v.visible || v.elsewhere()) && v.in_front(window) && v.feature("gamepad") {
                         let send = v.session.input_sender();
                         pads.poll(&send);
                     }
@@ -420,7 +428,10 @@ impl RemoteView {
             cx.on_focus(&focus, window, |this, window, cx| this.sync_capture(window, cx)),
             cx.on_blur(&focus, window, |this, window, cx| this.sync_capture(window, cx)),
             cx.observe_window_activation(window, |this, window, cx| this.sync_capture(window, cx)),
-            cx.observe_window_bounds(window, |this, window, cx| this.sync_full_screen(window, cx)),
+            cx.observe_window_bounds(window, |this, window, cx| {
+                this.corner = remote_panes::inside(window, cx);
+                this.sync_full_screen(window, cx)
+            }),
             cx.on_release_in(window, |this, window, cx| {
                 for image in std::mem::take(&mut this.thumbs).into_values().chain(std::mem::take(&mut this.lossless_images).into_values()).chain(this.camera_picture.take()) {
                     release(image, window, cx);
@@ -442,8 +453,12 @@ impl RemoteView {
             session,
             focus,
             bounds: Bounds::default(),
+            corner: Point::default(),
             sent_viewport: Vec::new(),
             scale: window.scale_factor(),
+            split: None,
+            held: None,
+            keys_here: Keys::default(),
             capture: None,
             capture_on: true,
             swap: Arc::new(AtomicBool::new(false)),
@@ -484,7 +499,7 @@ impl RemoteView {
             chats,
             update: None,
             transfer: None,
-            dragging_files: false,
+            dragging_files: None,
             panel: Panel::None,
             terminal: None,
             files: Files::default(),
@@ -518,7 +533,7 @@ impl RemoteView {
     }
 
     /// The computer's own name once it's said, else what it was opened as.
-    fn name(&self) -> String {
+    pub(super) fn name(&self) -> String {
         self.welcome()["computer"].as_str().filter(|n| !n.is_empty()).map_or_else(|| self.session.target.name.clone(), str::to_string)
     }
 
@@ -534,7 +549,7 @@ impl RemoteView {
     /// On screen, or not: video pauses (and the keyboard goes back) while it isn't.
     pub fn set_visible(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.visible = on;
-        self.session.control(json!({ "t": "video", "on": on }));
+        self.session.control(json!({ "t": "video", "on": on || self.elsewhere() }));
         if on {
             window.set_window_title(&format!("{} · Glass", self.session.target.name));
             window.focus(&self.focus, cx);
@@ -546,10 +561,15 @@ impl RemoteView {
         cx.notify();
     }
 
+    /// Whether other windows show it, too.
+    fn elsewhere(&self) -> bool {
+        self.split.as_ref().is_some_and(Panes::any)
+    }
+
     /// Off screen (a page is showing).
     pub fn pause(&mut self, cx: &mut Context<Self>) {
         self.visible = false;
-        self.session.control(json!({ "t": "video", "on": false }));
+        self.session.control(json!({ "t": "video", "on": self.elsewhere() }));
         self.set_relative(false);
         self.capture = None;
         self.cursors.arrow();
@@ -583,6 +603,7 @@ impl RemoteView {
         // The keys go to the other computer once it's live, and not before.
         self.sync_capture(window, cx);
         self.sync_full_screen(window, cx);
+        self.sync_split(window, cx);
         // Turned away for lack of a token: the field is ready to paste into.
         if !self.token_asked && matches!(self.session.viewer.status(), Status::Refused(_)) && self.session.viewer.needs_token.load(Ordering::Relaxed) {
             self.token_asked = true;
@@ -609,7 +630,8 @@ impl RemoteView {
                     self.session.control(json!({ "t": "listWindows" }));
                 }
                 // For screenshots and tests: open panels (`files`, `chat`, `terminal`, `draw`,
-                // `agent`, `camera`, a menu's name) or lay out as in full screen (`full`, with its `bar`).
+                // `agent`, `camera`, a menu's name), lay out as in full screen (`full`, with its `bar`),
+                // or give each display its window (`split`).
                 if let Ok(open) = std::env::var("GLASS_APP_PANELS") {
                     if open.contains("files") {
                         self.panel = Panel::Files;
@@ -634,6 +656,9 @@ impl RemoteView {
                     self.camera |= open.contains("camera");
                     self.full_screen |= open.contains("full");
                     self.bar |= open.contains("bar");
+                    if open.contains("split") {
+                        self.split.get_or_insert_default();
+                    }
                     let menus = [("machines", Sheet::Machines), ("displays", Sheet::Displays), ("shortcuts", Sheet::Shortcuts), ("tools", Sheet::Tools), ("ports", Sheet::Ports), ("more", Sheet::More)];
                     self.sheet = menus.into_iter().find(|(name, _)| open.contains(name)).map(|(_, s)| s).or(self.sheet);
                 }
@@ -642,6 +667,11 @@ impl RemoteView {
                 }
                 self.cursors.forget();
                 self.sent_viewport.clear();
+                if let Some(s) = &mut self.split {
+                    s.connected();
+                } else if prefs.split == Some(true) {
+                    self.split = Some(Panes::default());
+                }
                 self.resume(window, cx);
                 // Said again next, if it still is.
                 (self.locked, self.unlock_setup) = (None, None);
@@ -676,7 +706,7 @@ impl RemoteView {
                     super::toast(window, cx, Ok(format!("{}: {}", text("from"), text("text"))));
                 }
                 // In the background: a notification, as the web viewer's push does.
-                if !mine && !window.is_window_active() {
+                if !mine && !self.in_front(window) {
                     crate::notify::notify(&format!("{} · {}", text("from"), self.session.target.name), &text("text"));
                 }
             }
@@ -738,7 +768,7 @@ impl RemoteView {
             "micReady" => super::toast(window, cx, Ok("The microphone is ready there.".into())),
             "updateAvailable" => self.update = msg["version"].as_str().map(str::to_string),
             "agentAsk" => {
-                if !window.is_window_active() {
+                if !self.in_front(window) {
                     crate::notify::notify(&format!("An agent on {}", self.session.target.name), &text("text"));
                 }
                 self.asks.push(msg.clone());
@@ -817,7 +847,7 @@ impl RemoteView {
 
     /// This Mac's clipboard changed: the other computer gets it too.
     fn sync_clipboard(&mut self, window: &mut Window, _cx: &mut Context<Self>) {
-        if !window.is_window_active() || self.session.viewer.status() != Status::Live || !self.welcome()["perms"]["clipboard"].as_bool().unwrap_or(false) {
+        if !self.in_front(window) || self.session.viewer.status() != Status::Live || !self.welcome()["perms"]["clipboard"].as_bool().unwrap_or(false) {
             return;
         }
         let count = crate::viewer::sys::clipboard_count();
@@ -835,8 +865,16 @@ impl RemoteView {
 
     /// The keyboard is the other computer's while the picture has focus in the active window.
     fn sync_capture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focus = self.focus.clone();
+        self.keys_from(Place::App, &focus, window, cx);
+    }
+
+    /// The same, whichever of its windows has it.
+    pub(super) fn sync_keys(&mut self, cx: &mut Context<Self>) {
+        let windows = || std::iter::once(self.keys_here).chain(self.split.iter().flat_map(|s| s.keys()));
+        let (focused, front) = (windows().any(|k| k.focused), windows().any(|k| k.front));
         // Only once there's a screen to type into: until then the keys stay here (the token field).
-        let want = self.capture_on && !self.confirming && !self.adding && window.is_window_active() && self.focus.is_focused(window) && self.session.viewer.status() == Status::Live;
+        let want = self.capture_on && !self.confirming && !self.adding && focused && self.session.viewer.status() == Status::Live;
         if want && self.capture.is_none() {
             let send = self.session.input_sender();
             let this = cx.entity().downgrade();
@@ -864,7 +902,7 @@ impl RemoteView {
             self.set_relative(false);
             self.capture = None;
         }
-        if !window.is_window_active() {
+        if !front {
             self.over_picture = false;
         }
         cx.notify();
@@ -882,10 +920,11 @@ impl RemoteView {
         self.capture.is_some()
     }
 
-    /// Where each stream is drawn: arranged as the displays are on the desk, fitted to the area.
-    fn layout(&self) -> Vec<(usize, Bounds<Pixels>)> {
-        let streams = self.session.viewer.streams();
-        let b = self.bounds;
+    /// Where each stream of a window is drawn: arranged as the displays are on the desk, fitted to the area.
+    fn layout(&self, place: Place) -> Vec<(usize, Bounds<Pixels>)> {
+        let here = |display| self.split.as_ref().map_or(Some(Place::App), |s| s.place_of(display)) == Some(place);
+        let (numbers, streams): (Vec<usize>, Vec<Stream>) = self.session.viewer.streams().into_iter().enumerate().filter(|(_, s)| here(s.display)).unzip();
+        let b = self.area(place).bounds;
         if streams.is_empty() {
             return Vec::new();
         }
@@ -909,8 +948,8 @@ impl RemoteView {
         let (ox, oy) = ((bw - (x1 - x0) * scale) / 2.0, (bh - (y1 - y0) * scale) / 2.0);
         rects
             .iter()
-            .enumerate()
-            .map(|(i, r)| {
+            .zip(numbers)
+            .map(|(r, i)| {
                 let (rx, ry) = (ox + (r.0 - x0) * scale, oy + (r.1 - y0) * scale);
                 let inset = if streams.len() > 1 { 2.0 } else { 0.0 };
                 (i, Bounds::new(point(b.origin.x + px((rx + inset) as f32), b.origin.y + px((ry + inset) as f32)), size(px((r.2 * scale - inset * 2.0) as f32), px((r.3 * scale - inset * 2.0) as f32))))
@@ -919,8 +958,8 @@ impl RemoteView {
     }
 
     /// The stream under a point, and where in it (0..1).
-    fn locate(&self, p: Point<Pixels>) -> Option<(u8, f32, f32)> {
-        let layout = self.layout();
+    pub(super) fn locate(&self, place: Place, p: Point<Pixels>) -> Option<(u8, f32, f32)> {
+        let layout = self.layout(place);
         let (i, r) = layout.iter().find(|(_, r)| r.contains(&p)).or_else(|| {
             // Off every picture (a drag past the edge): the nearest one.
             layout.iter().min_by(|a, b| dist(a.1, p).total_cmp(&dist(b.1, p)))
@@ -935,8 +974,8 @@ impl RemoteView {
         self.session.control(json!({ "t": "filesList", "path": path, "req": self.files.req }));
     }
 
-    fn pen_down(&mut self, p: Point<Pixels>) {
-        let Some((stream, x, y)) = self.locate(p) else { return };
+    fn pen_down(&mut self, place: Place, p: Point<Pixels>) {
+        let Some((stream, x, y)) = self.locate(place, p) else { return };
         self.stroke_seq += 1;
         let id = format!("n{}", self.stroke_seq);
         self.add_points(&id, stream, &[[x, y]]);
@@ -944,9 +983,9 @@ impl RemoteView {
         self.flush_stroke(false);
     }
 
-    fn pen_move(&mut self, p: Point<Pixels>) {
+    fn pen_move(&mut self, place: Place, p: Point<Pixels>) {
         let Some((id, stream, ..)) = self.current.clone() else { return };
-        let layout = self.layout();
+        let layout = self.layout(place);
         let Some((_, r)) = layout.iter().find(|(i, _)| *i == stream as usize) else { return };
         let x = (f32::from(p.x - r.origin.x) / f32::from(r.size.width).max(1.)).clamp(0., 1.);
         let y = (f32::from(p.y - r.origin.y) / f32::from(r.size.height).max(1.)).clamp(0., 1.);
@@ -986,8 +1025,8 @@ impl RemoteView {
         s.points.extend_from_slice(points);
     }
 
-    fn move_to(&mut self, p: Point<Pixels>) {
-        let inside = self.layout().iter().any(|(_, r)| r.contains(&p));
+    fn move_to(&mut self, place: Place, p: Point<Pixels>) {
+        let inside = self.layout(place).iter().any(|(_, r)| r.contains(&p));
         if inside != self.over_picture {
             self.over_picture = inside;
             if !inside {
@@ -997,7 +1036,7 @@ impl RemoteView {
         if inside {
             self.cursors.apply(self.session.viewer.cursor());
         }
-        if let Some((stream, x, y)) = self.locate(p) {
+        if let Some((stream, x, y)) = self.locate(place, p) {
             self.session.input(InputEvent::MouseMove { x, y, stream });
         }
     }
@@ -1059,16 +1098,29 @@ impl RemoteView {
     }
 
     /// The area's size changed: the host encodes each stream for the space it gets here.
-    fn laid_out(&mut self, bounds: Bounds<Pixels>, scale: f32) {
-        self.bounds = bounds;
-        self.scale = scale;
-        // Low data sizes the picture under every setting: full size is what it saves.
-        let scale = if self.low_data { (scale * LOW_DATA).max(1.) } else { scale };
-        let sizes: Vec<[u32; 2]> = self
-            .layout()
-            .iter()
-            .map(|(_, r)| [(f32::from(r.size.width) * scale).round() as u32, (f32::from(r.size.height) * scale).round() as u32])
-            .collect();
+    fn laid_out(&mut self, place: Place, area: Area) {
+        self.set_area(place, area);
+        self.size_streams();
+    }
+
+    pub(super) fn size_streams(&mut self) {
+        let places: Vec<Place> = std::iter::once(Place::App).chain(self.split.iter().flat_map(|s| s.areas()).map(|(p, _)| p)).collect();
+        let mut rects: HashMap<usize, [u32; 2]> = HashMap::new();
+        for place in places {
+            let area = self.area(place);
+            if area.bounds.size.width <= px(0.) {
+                // That window is about to open.
+                return;
+            }
+            // Low data sizes the picture under every setting: full size is what it saves.
+            let scale = if self.low_data { (area.scale * LOW_DATA).max(1.) } else { area.scale };
+            if place != Place::App || self.visible || !self.elsewhere() {
+                rects.extend(self.layout(place).iter().map(|(i, r)| (*i, [(f32::from(r.size.width) * scale).round() as u32, (f32::from(r.size.height) * scale).round() as u32])));
+            }
+        }
+        // One that no window shows comes small.
+        let small = |s: &Stream| [320, (320 * s.height.max(1) / s.width.max(1)).max(32)];
+        let sizes: Vec<[u32; 2]> = self.session.viewer.streams().iter().enumerate().map(|(i, s)| rects.get(&i).copied().unwrap_or_else(|| small(s))).collect();
         if self.full_size && !self.low_data {
             // Each display at its own size: [0, 0] marks it sent.
             let none = vec![[0, 0]; sizes.len()];
@@ -1138,7 +1190,7 @@ impl RemoteView {
         let showing: Vec<u32> = self.session.viewer.streams().iter().map(|s| s.display).collect();
         let owner = self.owner();
         let mac = self.host_os() == "macos";
-        let send = |v: Value| move |this: &mut RemoteView, _: &mut Window, _: &mut Context<RemoteView>| this.session.control(v.clone());
+        let show = |v: Value| move |this: &mut RemoteView, _: &mut Window, cx: &mut Context<RemoteView>| this.show_only(v.clone(), cx);
         let mut groups = Vec::new();
 
         let names = position_names(&displays);
@@ -1150,12 +1202,16 @@ impl RemoteView {
                 let id = d["id"].as_u64().unwrap_or(0) as u32;
                 let sub = format!("{}×{}{}", d["width"], d["height"], if d["main"].as_bool().unwrap_or(false) { " · main" } else { "" });
                 let name = names.get(&id).cloned().unwrap_or_else(|| "Display".into());
-                SheetRow::new(name, sub, Trail::Check(showing.len() == 1 && showing[0] == id), send(json!({ "t": "selectDisplay", "id": id })))
+                SheetRow::new(name, sub, Trail::Check(showing.len() == 1 && showing[0] == id), show(json!({ "t": "selectDisplay", "id": id })))
             })
             .collect();
         if displays.len() > 1 {
-            which.push(SheetRow::new("All displays", format!("{} side by side", displays.len()), Trail::Check(showing.len() > 1), send(json!({ "t": "showAll" }))));
-            which.push(SheetRow::new("Previews along the bottom", "To switch with", Trail::Switch(self.previews), |v, _, _| v.previews = !v.previews));
+            let split = self.split.is_some();
+            which.push(SheetRow::new("All displays", format!("{} side by side", displays.len()), Trail::Check(showing.len() > 1 && !split), show(json!({ "t": "showAll" }))));
+            which.push(SheetRow::new("Separate windows", "Each display in a window of its own", Trail::Switch(split), move |v, window, cx| v.set_split(!split, window, cx)));
+            if !split {
+                which.push(SheetRow::new("Previews along the bottom", "To switch with", Trail::Switch(self.previews), |v, _, _| v.previews = !v.previews));
+            }
         }
         groups.push((None, which));
 
@@ -1207,7 +1263,7 @@ impl RemoteView {
                     let id = w["id"].as_u64().unwrap_or(0) as u32;
                     let app = w["app"].as_str().unwrap_or_default().to_string();
                     let sub = w["title"].as_str().filter(|t| !t.is_empty() && *t != app).map_or_else(|| format!("{}×{}", w["width"], w["height"]), clip);
-                    SheetRow::new(app, sub, Trail::Check(current == Some(id)), send(json!({ "t": "selectWindow", "id": id })))
+                    SheetRow::new(app, sub, Trail::Check(current == Some(id)), show(json!({ "t": "selectWindow", "id": id })))
                 })
                 .collect();
             groups.push((Some("Apps · show one window on its own".into()), apps));
@@ -1423,8 +1479,7 @@ impl RemoteView {
         // Sent again on the next layout, sized one way or the other.
         self.sent_viewport.clear();
         if !on {
-            let (bounds, scale) = (self.bounds, self.scale);
-            self.laid_out(bounds, scale);
+            self.size_streams();
         } else {
             let n = self.session.viewer.streams().len().max(1);
             self.session.control(json!({ "t": "viewport", "streams": vec![Value::Null; n] }));
@@ -1675,6 +1730,7 @@ impl RemoteView {
         if window.is_fullscreen() != self.full_screen {
             window.toggle_fullscreen();
         }
+        self.fill_panes(self.full_screen, window, cx);
         window.focus(&self.focus, cx);
         cx.notify();
     }
@@ -1689,6 +1745,7 @@ impl RemoteView {
         } else if self.filled {
             (self.full_screen, self.filled) = (false, false);
             self.hide_bar();
+            self.fill_panes(false, window, cx);
             cx.notify();
         }
     }
@@ -1780,7 +1837,7 @@ impl RemoteView {
     /// Every display as a live preview; the ones showing are marked, a click shows that one.
     fn preview_strip(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let displays = self.session.viewer.displays();
-        if !self.previews || displays.len() < 2 || (self.full_screen && !self.bar) {
+        if !self.previews || displays.len() < 2 || self.elsewhere() || (self.full_screen && !self.bar) {
             return None;
         }
         let theme = cx.theme().clone();
@@ -2230,8 +2287,7 @@ impl RemoteView {
             self.set_sharp(false);
         }
         self.sent_viewport.clear();
-        let (bounds, scale) = (self.bounds, self.scale);
-        self.laid_out(bounds, scale);
+        self.size_streams();
     }
 
     /// Opens a side panel in place of the one there.
@@ -2458,12 +2514,11 @@ fn dist(r: Bounds<Pixels>, p: Point<Pixels>) -> f32 {
 
 use std::rc::Rc;
 
-impl Render for RemoteView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl RemoteView {
+    /// One window's part of the picture, with everything the pointer and the keyboard do on it.
+    pub(super) fn screen(&mut self, place: Place, focus: &FocusHandle, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let viewer = self.session.viewer.clone();
-        let status = viewer.status();
-        let this = cx.entity().downgrade();
-        let theme = cx.theme().clone();
+        let primary = cx.theme().primary;
 
         let mut area = div()
             .id("remote-screen")
@@ -2473,11 +2528,11 @@ impl Render for RemoteView {
             .min_w_0()
             .h_full()
             .bg(gpui_kit::black())
-            .track_focus(&self.focus)
-            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+            .track_focus(focus)
+            .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
                 if this.drawing {
                     if ev.pressed_button == Some(MouseButton::Left) {
-                        this.pen_move(ev.position);
+                        this.pen_move(place, ev.position);
                         cx.notify();
                     }
                     return;
@@ -2485,7 +2540,7 @@ impl Render for RemoteView {
                 if this.relative.load(Ordering::Relaxed) {
                     return;
                 }
-                this.move_to(ev.position)
+                this.move_to(place, ev.position)
             }))
             .on_hover(cx.listener(|this, hovered: &bool, _, _| {
                 if !hovered {
@@ -2504,20 +2559,21 @@ impl Render for RemoteView {
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| this.key(ev, window, cx)))
             .on_modifiers_changed(cx.listener(|this, ev: &ModifiersChangedEvent, _, _| this.modifiers(&ev.modifiers)))
             // Files dropped on the picture go to the other computer.
-            .on_drag_move(cx.listener(|this, _: &DragMoveEvent<ExternalPaths>, _, cx| {
-                if !this.dragging_files {
-                    this.dragging_files = true;
+            .on_drag_move(cx.listener(move |this, _: &DragMoveEvent<ExternalPaths>, _, cx| {
+                if this.dragging_files != Some(place) {
+                    this.dragging_files = Some(place);
                     cx.notify();
                 }
             }))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
-                this.dragging_files = false;
+                this.dragging_files = None;
                 for p in paths.paths() {
                     this.session.send_file(p.clone(), None);
                 }
                 cx.notify();
             }));
         for b in [MouseButton::Left, MouseButton::Middle, MouseButton::Right] {
+            let focus = focus.clone();
             area = area
                 .on_mouse_down(
                     b,
@@ -2531,18 +2587,19 @@ impl Render for RemoteView {
                             this.hide_bar();
                             cx.notify();
                         }
-                        if !this.focus.is_focused(window) {
-                            window.focus(&this.focus, cx);
-                            this.sync_capture(window, cx);
+                        if !focus.is_focused(window) {
+                            window.focus(&focus, cx);
+                            this.keys_from(place, &focus, window, cx);
                         }
                         if this.drawing {
                             if b == MouseButton::Left {
-                                this.pen_down(ev.position);
+                                this.pen_down(place, ev.position);
                                 cx.notify();
                             }
                             return;
                         }
-                        this.move_to(ev.position);
+                        this.held = Some(place);
+                        this.move_to(place, ev.position);
                         if let Some(button) = Self::button(b) {
                             this.session.input(InputEvent::MouseDown { button });
                         }
@@ -2551,11 +2608,12 @@ impl Render for RemoteView {
                 .on_mouse_up(
                     b,
                     cx.listener(move |this, ev: &MouseUpEvent, _, _| {
+                        this.held = None;
                         if this.drawing {
                             this.flush_stroke(true);
                             return;
                         }
-                        this.move_to(ev.position);
+                        this.move_to(place, ev.position);
                         if let Some(button) = Self::button(b) {
                             this.session.input(InputEvent::MouseUp { button });
                         }
@@ -2564,6 +2622,7 @@ impl Render for RemoteView {
                 .on_mouse_up_out(
                     b,
                     cx.listener(move |this, _: &MouseUpEvent, _, _| {
+                        this.held = None;
                         if this.drawing {
                             this.flush_stroke(true);
                             return;
@@ -2576,10 +2635,17 @@ impl Render for RemoteView {
         }
 
         // Each display's picture where the layout puts it, sharp-text pictures on top.
-        let origin = self.bounds.origin;
+        let origin = self.area(place).bounds.origin;
         let lossless = viewer.lossless();
-        let mut keep = HashMap::new();
-        for (i, r) in self.layout() {
+        // What's decoded stays for as long as its picture may be shown, here or in another window.
+        let mut keep: HashMap<usize, Arc<Image>> = lossless
+            .iter()
+            .filter_map(|(l, _)| {
+                let key = Arc::as_ptr(&l.png) as usize;
+                Some((key, self.lossless_images.get(&key)?.clone()))
+            })
+            .collect();
+        for (i, r) in self.layout(place) {
             let local = Bounds::new(point(r.origin.x - origin.x, r.origin.y - origin.y), r.size);
             // A Mac draws the decoder's IOSurface as it is; Windows, the decoded image.
             #[cfg(target_os = "macos")]
@@ -2607,12 +2673,10 @@ impl Render for RemoteView {
             for (l, on) in lossless.iter().filter(|(l, _)| l.stream == i && l.fw > 0 && l.fh > 0) {
                 let key = Arc::as_ptr(&l.png) as usize;
                 if !on || drawn_over(l) {
-                    // Under the video for now: kept decoded for when it's back on top.
-                    keep.extend(self.lossless_images.get(&key).map(|image| (key, image.clone())));
+                    // Under the video for now.
                     continue;
                 }
-                let image = self.lossless_images.get(&key).cloned().unwrap_or_else(|| Arc::new(Image::from_bytes(ImageFormat::Png, l.png.to_vec())));
-                keep.insert(key, image.clone());
+                let image = keep.entry(key).or_insert_with(|| Arc::new(Image::from_bytes(ImageFormat::Png, l.png.to_vec()))).clone();
                 let (sx, sy) = (f32::from(local.size.width) / l.fw as f32, f32::from(local.size.height) / l.fh as f32);
                 area = area.child(
                     img(ImageSource::Image(image))
@@ -2636,7 +2700,7 @@ impl Render for RemoteView {
 
         // Strokes, over the pictures they were drawn on.
         if !self.strokes.is_empty() {
-            let rects: HashMap<usize, Bounds<Pixels>> = self.layout().into_iter().collect();
+            let rects: HashMap<usize, Bounds<Pixels>> = self.layout(place).into_iter().collect();
             let lines: Vec<(Hsla, Vec<Point<Pixels>>)> = self
                 .strokes
                 .values()
@@ -2674,6 +2738,59 @@ impl Render for RemoteView {
             );
         }
 
+        // Where the area is, for mapping the pointer and sizing the stream; and the text
+        // that isn't keys (IME, emoji, accents) goes in here.
+        let (this, focus, entity) = (cx.entity().downgrade(), focus.clone(), cx.entity());
+        area = area.child(
+            canvas(
+                move |bounds, window, cx| {
+                    let area = Area { bounds, scale: window.scale_factor(), corner: remote_panes::inside(window, cx) };
+                    let _ = this.update(cx, |v, _| v.laid_out(place, area));
+                },
+                move |bounds, _, window, cx| {
+                    window.handle_input(&focus, ElementInputHandler::new(bounds, entity.clone()), cx);
+                    window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
+                        if phase == DispatchPhase::Bubble && ev.pressed_button.is_some() && !bounds.contains(&ev.position) {
+                            entity.update(cx, |v, _| v.drag_out(place, ev.position));
+                        }
+                    });
+                },
+            )
+            .absolute()
+            .inset_0()
+            .size_full(),
+        );
+
+        if self.dragging_files == Some(place) {
+            area = area.child(
+                div()
+                    .absolute()
+                    .inset_4()
+                    .rounded(px(12.))
+                    .border_2()
+                    .border_color(primary)
+                    .bg(primary.opacity(0.12))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(gpui_kit::white())
+                    .child(format!("Drop to send to {}", self.session.target.name)),
+            );
+        }
+
+        area
+    }
+}
+
+impl Render for RemoteView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let viewer = self.session.viewer.clone();
+        let status = viewer.status();
+        let theme = cx.theme().clone();
+
+        let focus = self.focus.clone();
+        let mut area = self.screen(Place::App, &focus, window, cx);
+
         let (full, bar) = (self.full_screen, self.bar);
         let strip = self.preview_strip(cx);
         // In full screen the previews go over the picture, so its size doesn't change.
@@ -2702,39 +2819,6 @@ impl Render for RemoteView {
         }
         if let Some(s) = self.unlock_setup.as_ref().filter(|_| status == Status::Live) {
             area = area.child(self.unlock_setup_card(s, cx));
-        }
-
-        // Where the area is, for mapping the pointer and sizing the stream; and the text
-        // that isn't keys (IME, emoji, accents) goes in here.
-        let (focus, entity) = (self.focus.clone(), cx.entity());
-        area = area.child(
-            canvas(
-                move |bounds, window, cx| {
-                    let scale = window.scale_factor();
-                    let _ = this.update(cx, |v, _| v.laid_out(bounds, scale));
-                },
-                move |bounds, _, window, cx| window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx),
-            )
-            .absolute()
-            .inset_0()
-            .size_full(),
-        );
-
-        if self.dragging_files {
-            area = area.child(
-                div()
-                    .absolute()
-                    .inset_4()
-                    .rounded(px(12.))
-                    .border_2()
-                    .border_color(theme.primary)
-                    .bg(theme.primary.opacity(0.12))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_color(gpui_kit::white())
-                    .child(format!("Drop to send to {}", self.session.target.name)),
-            );
         }
 
         if status != Status::Live {
@@ -2921,7 +3005,7 @@ fn clip(s: &str) -> String {
 }
 
 /// Names displays by where they sit, as the web viewer does: Left / Right, Top / Bottom.
-fn position_names(displays: &[Value]) -> HashMap<u32, String> {
+pub(super) fn position_names(displays: &[Value]) -> HashMap<u32, String> {
     let get = |d: &Value, k: &str| d[k].as_i64().unwrap_or(0);
     let span = |k: &str| displays.iter().map(|d| get(d, k)).max().unwrap_or(0) - displays.iter().map(|d| get(d, k)).min().unwrap_or(0);
     let horizontal = span("x") >= span("y");

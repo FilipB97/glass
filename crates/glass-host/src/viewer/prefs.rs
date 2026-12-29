@@ -44,6 +44,9 @@ pub struct MachinePrefs {
     /// It gives this device looks at its screen without a session, or doesn't, as it said last.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peek: Option<bool>,
+    /// Each of its displays in a window of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split: Option<bool>,
     /// Scrolling and typing show here before the computer answers (Mac; on). For every computer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ahead: Option<bool>,
