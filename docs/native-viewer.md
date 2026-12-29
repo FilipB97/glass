@@ -70,6 +70,10 @@ Pencil, trackpad mode and the on-screen keyboard don't apply on a Mac or Windows
 - No lag on the pointer: a Mac draws the host's cursor shapes itself.
 - No copy between decoder and screen on a Mac.
 - Copy and paste with nothing to press.
+- Scrolling and typing show before the computer answers (Mac): what scrolls moves at once, and letters are there at
+  once, drawn in the newest picture until the real one comes (`viewer/ahead/`). … › This device turns it off.
+- Each display in a window of its own (Displays › Separate windows). On as many screens as the other computer has,
+  each goes to the one in its place; full screen fills them all, and a drag goes on from one into another.
 - Several computers open at once, switched from the sidebar; hidden ones pause their video.
 - Settings remembered per computer.
 
@@ -78,6 +82,6 @@ Pencil, trackpad mode and the on-screen keyboard don't apply on a Mac or Windows
 - `glass viewer-selftest <test host> --token …` drives every feature against a `glass --test` host.
 - `glass viewer-probe <address or link>` connects without a window (`--input`, `--sharp`, `--click x,y`, `--keys`, `--save shot.png`).
 - `glass viewer-codecs`, `glass viewer-gamepad`, `glass viewer-confirm`: what this computer decodes, which controllers it reads, the passkey prompt.
-- `GLASS_APP_CONNECT=<address or link>` opens the app straight into a session; `GLASS_APP_PANELS` opens panels and menus (`agent`, `camera`, `displays`, …), and `full,bar` lays the window out as in full screen.
+- `GLASS_APP_CONNECT=<address or link>` opens the app straight into a session; `GLASS_APP_PANELS` opens panels and menus (`agent`, `camera`, `displays`, …), `split` gives each display its window, and `full,bar` lays the window out as in full screen.
 - `GLASS_VIEWER_RESOLVE=name=ip` reaches a host by name at an address (its certificate still matches).
 - `GLASS_VIEWER_DEBUG=1` (or a file path) logs each step of connecting.
