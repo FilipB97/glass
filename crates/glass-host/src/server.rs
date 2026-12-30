@@ -1681,6 +1681,10 @@ async fn control(
     if crate::privacy::active() {
         control::write_json(&mut send, &ServerMsg::Privacy { on: true }).await?;
     }
+    // On for someone else already: asking for it too changes nothing, so nothing else would say so.
+    if crate::sharp::current() != "off" {
+        control::write_json(&mut send, &ServerMsg::Sharp { mode: crate::sharp::current() }).await?;
+    }
     if let Some(r) = &recording {
         let path = Some(r.path.display().to_string());
         control::write_json(&mut send, &ServerMsg::Recording { on: true, path }).await?;

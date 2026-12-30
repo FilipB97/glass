@@ -31,6 +31,11 @@ fn mode((on, full): (bool, bool)) -> &'static str {
     }
 }
 
+/// What's in force, as viewers are told (`ServerMsg::Sharp`).
+pub fn current() -> &'static str {
+    mode(*NOW.lock().unwrap())
+}
+
 /// Held for a session's lifetime.
 pub struct Guard(u64);
 

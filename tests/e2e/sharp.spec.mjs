@@ -49,6 +49,31 @@ it('sharp text sends the display at full size, and auto sizing comes back after'
   await context.close();
 });
 
+it('a viewer who joins while it is on for someone else is told, and it is still their own choice', async ({ browser, host }) => {
+  const line = async (page) => (await hudText(page)).split('\n')[0];
+  const [first, second] = await Promise.all([1, 2].map(async () => (await browser.newContext()).newPage()));
+  await first.goto(host.url());
+  await expectVideo(first);
+  await pickMenuItem(first, 'btn-displays', 'Sharp text');
+  await expect.poll(() => records(host)).toEqual([{ on: true, full: false }]);
+
+  await second.goto(host.url());
+  await second.keyboard.press('Control+Shift+H');
+  await expect.poll(() => line(second), { timeout: 15_000 }).toContain('· sharp');
+  await toolbarClick(second, 'btn-displays');
+  const item = second.locator('.panel[data-open] [role^="menuitem"]', { hasText: 'Sharp text' });
+  await expect(item).toHaveAttribute('aria-checked', 'false');
+  await expect(item).toContainText('for reading');
+
+  // Theirs keeps it on once the first has gone.
+  await item.click();
+  await first.close();
+  await second.waitForTimeout(1500);
+  expect(await records(host)).toEqual([{ on: true, full: false }]);
+  await pickMenuItem(second, 'btn-displays', 'Sharp text');
+  await expect.poll(() => records(host)).toEqual([{ on: true, full: false }, { on: false, full: false }]);
+});
+
 it('a view-only guest cannot turn it on', async ({ browser, host }) => {
   const made = JSON.parse(host.cli('link', '--tailnet', '--json', '--view-only'));
   const code = made.url.match(/#l=([0-9a-f]{32})$/)[1];

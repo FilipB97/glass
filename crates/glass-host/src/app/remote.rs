@@ -221,7 +221,10 @@ pub struct RemoteView {
     token_input: Entity<InputState>,
     token_asked: bool,
     now_playing: Option<Value>,
+    /// Asked for from here. The computer may have it on for someone else, or not at all yet.
     sharp: bool,
+    /// What the computer does about it, for whoever asked: "off", "sharp" or "4:4:4".
+    sharp_mode: String,
     /// The bar shows the stream's codec, frame rate, latency and bitrate (⋯ › Stats).
     stats: bool,
     /// Streams at the computer's own size, not sized to this window (Displays › Full size).
@@ -483,6 +486,7 @@ impl RemoteView {
             token_asked: false,
             now_playing: None,
             sharp: false,
+            sharp_mode: "off".into(),
             stats: prefs.stats.unwrap_or(false),
             full_size: prefs.full_size.unwrap_or(false),
             privacy: false,
@@ -622,8 +626,9 @@ impl RemoteView {
                 // A PC's Ctrl does what ⌘ does here.
                 let prefs = crate::viewer::prefs::load(&self.session.target.dns);
                 self.swap.store(prefs.swap.unwrap_or(msg["host_os"] != "macos"), Ordering::Relaxed);
-                self.sharp = false;
-                if prefs.sharp == Some(true) && !self.low_data && msg["perms"]["input"] != false {
+                self.sharp = prefs.sharp == Some(true) && !self.low_data && msg["perms"]["input"] != false;
+                self.sharp_mode = "off".into();
+                if self.sharp {
                     self.session.control(json!({ "t": "sharp", "on": true }));
                 }
                 if msg["features"]["windows"].as_bool().unwrap_or(false) {
@@ -756,7 +761,7 @@ impl RemoteView {
             }
             "_cancelled" => self.transfer = None,
             "nowPlaying" => self.now_playing = msg["info"]["title"].is_string().then(|| msg["info"].clone()),
-            "sharp" => self.sharp = msg["mode"] != "off",
+            "sharp" => self.sharp_mode = text("mode"),
             "privacy" => self.privacy = msg["on"].as_bool().unwrap_or(false),
             "recording" => {
                 self.recording = msg["on"].as_bool().unwrap_or(false);
@@ -1237,13 +1242,16 @@ impl RemoteView {
         ));
 
         let sharp = self.sharp;
-        let mut picture = vec![SheetRow::new("Sharp text", "For reading", Trail::Switch(sharp), move |v, _, _| {
-            // It asks for full size: the opposite of low data.
-            if !sharp && v.low_data {
-                v.set_low_data(false);
-            }
-            v.set_sharp(!sharp);
-        })];
+        let mut picture = Vec::new();
+        if self.can_input() {
+            picture.push(SheetRow::new("Sharp text", sharp_note(sharp, &self.sharp_mode), Trail::Switch(sharp), move |v, _, _| {
+                // It asks for full size: the opposite of low data.
+                if !sharp && v.low_data {
+                    v.set_low_data(false);
+                }
+                v.set_sharp(!sharp);
+            }));
+        }
         if self.feature("fit") && owner {
             picture.push(SheetRow::new("Fit this window", "Changes its display's shape while you're connected", Trail::Switch(self.fitted), |v, _, _| {
                 v.fitted = !v.fitted;
@@ -1251,7 +1259,9 @@ impl RemoteView {
                 v.session.control(json!({ "t": "fit", "size": size }));
             }));
         }
-        groups.push((None, picture));
+        if !picture.is_empty() {
+            groups.push((None, picture));
+        }
 
         if !self.windows.is_empty() {
             let current = (showing.len() == 1).then(|| showing[0]);
@@ -2275,8 +2285,14 @@ impl RemoteView {
 
     /// Remembered for this computer, and asked for again on every connection.
     fn set_sharp(&mut self, on: bool) {
+        self.sharp = on;
         crate::viewer::prefs::update(&self.session.target.dns, |p| p.sharp = Some(on));
         self.session.control(json!({ "t": "sharp", "on": on }));
+        if !on {
+            // Back to this window's size: the computer took no notice of it meanwhile.
+            self.sent_viewport.clear();
+            self.size_streams();
+        }
     }
 
     fn set_low_data(&mut self, on: bool) {
@@ -3004,6 +3020,16 @@ fn clip(s: &str) -> String {
     if s.chars().count() > 32 { format!("{}…", s.chars().take(31).collect::<String>()) } else { s.to_string() }
 }
 
+/// Beside the Sharp text switch. It's this window's choice: `mode`, what the computer does, may be
+/// someone else's.
+fn sharp_note(on: bool, mode: &str) -> &'static str {
+    match (on, mode) {
+        (true, "4:4:4") => "On · 4:4:4",
+        (true, "sharp") => "On",
+        _ => "For reading",
+    }
+}
+
 /// Names displays by where they sit, as the web viewer does: Left / Right, Top / Bottom.
 pub(super) fn position_names(displays: &[Value]) -> HashMap<u32, String> {
     let get = |d: &Value, k: &str| d[k].as_i64().unwrap_or(0);
@@ -3031,8 +3057,16 @@ pub(super) fn position_names(displays: &[Value]) -> HashMap<u32, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::position_names;
+    use super::{position_names, sharp_note};
     use serde_json::json;
+
+    #[test]
+    fn sharp_text_says_what_it_comes_to() {
+        assert_eq!(sharp_note(true, "4:4:4"), "On · 4:4:4");
+        assert_eq!(sharp_note(true, "sharp"), "On");
+        assert_eq!(sharp_note(true, "off"), "For reading", "asked for, not there yet");
+        assert_eq!(sharp_note(false, "4:4:4"), "For reading", "someone else's");
+    }
 
     #[test]
     fn displays_are_named_by_where_they_sit() {
