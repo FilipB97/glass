@@ -551,7 +551,7 @@ export function createUI({ onOpenMachines, onSelectMachine, onWakeMachine = () =
   });
   function renderBar() {
     bar.classList.toggle('hidden', !barOn || $('btn-shortcuts').classList.contains('hidden'));
-    bar.replaceChildren(...[...shortcuts, ...custom].map((sc) => {
+    bar.replaceChildren(...[...shortcuts.flat(), ...custom].map((sc) => {
       const wrap = document.createElement('ui-toolbar-button');
       const b = document.createElement('button');
       b.type = 'button';
@@ -567,18 +567,17 @@ export function createUI({ onOpenMachines, onSelectMachine, onWakeMachine = () =
   function renderShortcuts() {
     renderBar();
     const add = menuItem(recording ? 'Press a shortcut…' : 'Add shortcut…', recording ? 'Esc to cancel' : '', addShortcut, { close: false });
-    fillMenu(menus.shortcuts.panel, [
-      pcItem,
-      ctrlItem,
-      swapItem,
-      note,
-      barItem,
-      menuSeparator(),
-      ...shortcuts.map(shortcutItem),
+    const list = [
+      ...shortcuts.flatMap((group) => [menuSeparator(), ...group.map(shortcutItem)]),
       ...custom.map(shortcutItem),
       add,
       ...(custom.length ? [removeMenu()] : []),
-    ]);
+    ];
+    const hardware = [pcItem, ctrlItem, swapItem, note];
+    // A phone seldom has a keyboard of its own: what's for one comes last.
+    fillMenu(menus.shortcuts.panel, phone()
+      ? [...list, menuSeparator(), barItem, menuSeparator(), menuHeading('With a hardware keyboard'), ...hardware]
+      : [...hardware, barItem, ...list]);
   }
   renderShortcuts();
 

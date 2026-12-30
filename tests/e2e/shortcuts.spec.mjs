@@ -60,3 +60,20 @@ it('shows the name and accent the owner configured', async ({ page, host }) => {
   // A light accent gets dark ink.
   expect(style).toEqual(['#ffcc00', '#04121f']);
 });
+
+it('a phone gets the editing keys first, and what is for a hardware keyboard last', async ({ browser, host }) => {
+  const page = await (await browser.newContext({ viewport: { width: 402, height: 874 }, hasTouch: true, isMobile: true })).newPage();
+  await page.goto(host.url());
+  await expectVideo(page);
+  await toolbarClick(page, 'btn-shortcuts');
+  const sheet = page.locator('#sheet-content[data-open]');
+  await expect(sheet.locator('.row .meta').first()).toHaveText('⌘C');
+  await expect(sheet.locator('.group').last()).toContainText('PC keyboard');
+  for (const [name, keys] of [['Paste what the Mac copied', [0x37, 0x09]], ['Redo', [0x38, 0x37, 0x06]]]) {
+    if (!(await sheet.isVisible())) await toolbarClick(page, 'btn-shortcuts');
+    await host.clearInput();
+    await sheet.getByRole('button', { name }).evaluate((el) => el.click());
+    await expect.poll(async () => (await host.input('keydown')).events.map((e) => e.keycode)).toEqual(keys);
+    await expect(sheet).toBeHidden();
+  }
+});

@@ -32,9 +32,22 @@ import { createViewerKeys } from './viewer-keys.js';
 import { createDictation } from './dictation.js';
 import { createUnlock } from './unlock.js';
 
-// Shortcuts iPadOS keeps for itself (no web page or app can capture them), sent as one tap.
+// Shortcuts sent as one tap: for editing on a phone, which has no ⌘, and those iPadOS keeps for
+// itself (no web page or app can capture them).
 const CMD = K.MetaLeft;
-const SHORTCUTS = [
+const SHORTCUTS = [[
+  // What these copy on the Mac comes to this device too (`edit`).
+  { label: 'Copy', keysLabel: '⌘C', edit: 'KeyC' },
+  { label: 'Paste what the Mac copied', keysLabel: '⌘V', edit: 'KeyV' },
+  { label: 'Cut', keysLabel: '⌘X', edit: 'KeyX' },
+  { label: 'Select all', keysLabel: '⌘A', edit: 'KeyA' },
+  { label: 'Undo', keysLabel: '⌘Z', edit: 'KeyZ' },
+  { label: 'Redo', keysLabel: '⇧⌘Z', keys: [K.ShiftLeft, CMD, K.KeyZ] },
+  { label: 'Save', keysLabel: '⌘S', keys: [CMD, K.KeyS] },
+  { label: 'Find', keysLabel: '⌘F', keys: [CMD, K.KeyF] },
+  { label: 'New tab', keysLabel: '⌘T', keys: [CMD, K.KeyT] },
+  { label: 'Reload', keysLabel: '⌘R', keys: [CMD, K.KeyR] },
+], [
   { label: 'App switcher', keysLabel: '⌘⇥', keys: [CMD, K.Tab] },
   { label: 'Spotlight', keysLabel: '⌘Space', keys: [CMD, K.Space] },
   { label: 'Mission Control', keysLabel: '⌃↑', keys: [K.ControlLeft, K.ArrowUp] },
@@ -44,7 +57,7 @@ const SHORTCUTS = [
   { label: 'Screenshot area', keysLabel: '⌘⇧4', keys: [CMD, K.ShiftLeft, K.Digit4] },
   { label: 'Force quit…', keysLabel: '⌘⌥⎋', keys: [CMD, K.AltLeft, K.Escape] },
   { label: 'Lock screen', keysLabel: '⌃⌘Q', keys: [K.ControlLeft, CMD, K.KeyQ] },
-];
+]];
 
 const TOKEN_KEY = 'glass.token';
 const RESOLUTION_KEY = 'glass.resolution'; // 'auto' (sized to this screen) or 'native'
@@ -560,7 +573,7 @@ const ui = createUI({
     input.setSwapCmdOption(on);
     log('info', `swap cmd/option ${on ? 'on' : 'off'}`);
   },
-  onShortcut: (sc) => input.sendCombo(sc.keys),
+  onShortcut: (sc) => (sc.edit ? input.edit(sc.edit) : input.sendCombo(sc.keys)),
   resolution: resolutionMode,
   onResolution: (mode) => setResolution(mode),
   fitSizes: () => fitSizes(),

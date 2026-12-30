@@ -128,6 +128,16 @@ test('a long press is a right click, with nothing left to release after it', asy
   assert.deepEqual(of(Input.UP), [0, 2]);
 });
 
+test('editing keys are the computer\'s own: ⌘ on a Mac, Ctrl elsewhere', () => {
+  const { input, of } = setup();
+  input.setHostOs('macos');
+  input.edit('KeyA');
+  assert.deepEqual(of(Input.KEY_DOWN), [K.MetaLeft, K.KeyA]);
+  input.setHostOs('windows');
+  input.edit('KeyX');
+  assert.deepEqual(of(Input.KEY_DOWN).slice(2), [K.ControlLeft, K.KeyX]);
+});
+
 test('Ctrl standing in for ⌘: it comes up with Ctrl, however Ctrl got there', () => {
   const { key, of } = setup();
   // Held since before this page had focus: the host never saw it go down.

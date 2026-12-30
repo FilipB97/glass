@@ -1217,6 +1217,12 @@ export function attachInput({
     }
   });
 
+  /** Presses `code` with ⌘ (Ctrl on Windows and Linux). What it copies there is copied here. */
+  function edit(code) {
+    if (code === 'KeyC' || code === 'KeyX') copyFromHost();
+    sendCombo([macHost ? MAC_KEYCODES.MetaLeft : MAC_KEYCODES.ControlLeft, MAC_KEYCODES[code]]);
+  }
+
   return {
     setTrackpad,
     /** Whether the computer takes a trackpad's gestures as they are. */
@@ -1254,7 +1260,8 @@ export function attachInput({
         for (const bytes of textEvents(line)) send(Input.TEXT, { bytes });
       });
     },
-    undo: () => sendCombo([macHost ? MAC_KEYCODES.MetaLeft : MAC_KEYCODES.ControlLeft, MAC_KEYCODES.KeyZ]),
+    undo: () => edit('KeyZ'),
+    edit,
     /** A modifier that was held back here (dictation's), after all. */
     holdKey(code, down) {
       const keycode = MAC_KEYCODES[codeOf({ code })];
