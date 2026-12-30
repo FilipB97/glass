@@ -67,6 +67,7 @@ mod sharp;
 mod shell;
 mod terminal;
 mod wol;
+mod ws_bridge;
 mod rate;
 mod refresh;
 mod remote;

@@ -154,7 +154,7 @@ impl LinkMeter {
 }
 
 /// How many bytes of video may be queued at `bps` (0: unknown, the byte cap).
-fn video_backlog(bps: u32) -> usize {
+pub(crate) fn video_backlog(bps: u32) -> usize {
     if bps == 0 {
         return DATAGRAM_BACKLOG;
     }
@@ -1223,7 +1223,7 @@ async fn bridge(
 }
 
 #[derive(Debug, PartialEq)]
-enum Admit {
+pub(crate) enum Admit {
     Send,
     Drop,
 }
@@ -1233,7 +1233,7 @@ enum Admit {
 /// spent on frames that can't be decoded. And once a frame is gone, the frames after it
 /// can't be decoded either until the next keyframe, so those go too.
 #[derive(Default)]
-struct FrameGate {
+pub(crate) struct FrameGate {
     /// Per stream: the frame being passed through and whether it's sent or dropped. Dropped
     /// means waiting for a keyframe: nothing after it can be decoded.
     current: [Option<(u32, bool)>; glass_proto::MAX_STREAMS],
@@ -1246,7 +1246,7 @@ const FRAGMENT_BYTES: usize = 1250;
 
 impl FrameGate {
     /// Streams whose picture is broken until a keyframe arrives.
-    fn waiting_for_keyframe(&self) -> impl Iterator<Item = u8> + '_ {
+    pub(crate) fn waiting_for_keyframe(&self) -> impl Iterator<Item = u8> + '_ {
         (0..self.current.len()).filter(|&s| self.broken(s)).map(|s| s as u8)
     }
 
@@ -1255,7 +1255,7 @@ impl FrameGate {
     }
 
     /// `budget`: how much video may be queued now (see [`video_backlog`]).
-    fn admit(&mut self, datagram: &[u8], outstanding: usize, budget: usize) -> Admit {
+    pub(crate) fn admit(&mut self, datagram: &[u8], outstanding: usize, budget: usize) -> Admit {
         let Some(h) = (datagram.first() == Some(&glass_proto::KIND_VIDEO))
             .then(|| glass_proto::VideoHeader::read(datagram))
             .flatten()

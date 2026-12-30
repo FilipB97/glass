@@ -10,6 +10,7 @@ use anyhow::{Context, Result, bail};
 use axum::Json;
 use axum::http::{HeaderValue, header};
 use axum::routing::{get, post};
+use axum_server::accept::NoDelayAcceptor;
 use glass_proto::{
     INPUT_EVENT_LEN, InputEvent, KIND_KEYFRAME_REQUEST, KIND_MIC, KIND_NACK, KIND_PING, MAX_STREAMS,
 };
@@ -216,6 +217,7 @@ pub async fn run(
     let app = axum::Router::new()
         .merge(extra_routes.unwrap_or_default())
         .merge(extras)
+        .merge(crate::ws_bridge::routes(wt_port, listen.wt_dial()))
         .route("/config.json", get(client_config))
         .route(
             "/manifest.webmanifest",
@@ -324,14 +326,16 @@ async fn serve_one(
     tls: Option<axum_server::tls_rustls::RustlsConfig>,
 ) -> Result<()> {
     let service = app.into_make_service_with_connect_info::<SocketAddr>();
+    // No waiting to fill packets: a viewer over a WebSocket gets its picture in small ones.
     match tls {
         Some(cfg) => {
             axum_server::from_tcp_rustls(listener, cfg)?
+                .map(|tls| tls.acceptor(NoDelayAcceptor))
                 .serve(service)
                 .await?;
         }
         None => {
-            axum_server::from_tcp(listener)?.serve(service).await?;
+            axum_server::from_tcp(listener)?.acceptor(NoDelayAcceptor).serve(service).await?;
         }
     }
     Ok(())
@@ -447,8 +451,10 @@ async fn session(incoming: IncomingSession, shared: Arc<Shared>) -> Result<()> {
     }
     // A WebRTC viewer arrives through the local bridge, which vouches for its real address.
     let relayed = crate::remote::relayed_peer(request.path());
+    // So does one over a WebSocket.
+    let over_websocket = crate::ws_bridge::viewer(request.path());
     let conn = request.accept().await?;
-    let peer = conn.remote_address();
+    let peer = over_websocket.unwrap_or_else(|| conn.remote_address());
     match &relayed {
         Some(r) => info!(
             "client connected: {} (remote, over WebRTC{})",
@@ -714,6 +720,7 @@ async fn session(incoming: IncomingSession, shared: Arc<Shared>) -> Result<()> {
                     let Some(rx) = ctl_rx.take() else { continue };
                     let ctx = SessionCtx {
                         conn: conn.clone(),
+                        peer,
                         shared: shared.clone(),
                         authed: authed.clone(),
                         audio: audio_tap.clone(),
@@ -747,6 +754,7 @@ async fn session(incoming: IncomingSession, shared: Arc<Shared>) -> Result<()> {
                     let stream = stream?;
                     let ctx = SessionCtx {
                         conn: conn.clone(),
+                        peer,
                         shared: shared.clone(),
                         authed: authed.clone(),
                         audio: audio_tap.clone(),
@@ -786,6 +794,8 @@ async fn session(incoming: IncomingSession, shared: Arc<Shared>) -> Result<()> {
 #[derive(Clone)]
 struct SessionCtx {
     conn: wtransport::Connection,
+    /// Where the viewer is. Not always where `conn` comes from: see `crate::ws_bridge`.
+    peer: SocketAddr,
     shared: Arc<Shared>,
     authed: Arc<AtomicBool>,
     /// Which system audio it gets (off, PCM or Opus).
@@ -923,14 +933,14 @@ async fn control(
 ) -> Result<()> {
     let shared = &ctx.shared;
     let Ok(hello) = tokio::time::timeout(HELLO_WAIT, control::read_json::<ClientMsg>(&mut recv)).await else {
-        info!("{}: no hello in {}s", ctx.conn.remote_address(), HELLO_WAIT.as_secs());
+        info!("{}: no hello in {}s", ctx.peer, HELLO_WAIT.as_secs());
         return Ok(());
     };
     let peer = ctx
         .relayed
         .as_ref()
         .map(|r| r.peer)
-        .unwrap_or_else(|| ctx.conn.remote_address().ip().to_canonical());
+        .unwrap_or_else(|| ctx.peer.ip().to_canonical());
     if !crate::settings::address_allowed(&crate::settings::load().allow_from, peer) {
         warn!("{peer}: rejected (not in allow-from)");
         let msg = "This computer only lets in viewers from certain networks, and this isn't one of them.".into();
@@ -2182,7 +2192,7 @@ async fn control(
             ClientMsg::Agent { op } => crate::computer::control(&op),
             ClientMsg::AgentAnswer { id, ok, note } => {
                 // A viewer on this computer itself: an agent on the screen could be clicking it.
-                let local = crate::oauth::is_this_computer(ctx.conn.remote_address().ip());
+                let local = crate::oauth::is_this_computer(ctx.peer.ip());
                 crate::computer::answer_from(id, crate::computer::Answer { ok, note }, local)
             }
             ClientMsg::Privacy { .. } if guest => refuse(OWNER_ONLY),
@@ -2477,7 +2487,7 @@ async fn fit(ctx: &SessionCtx, session: u64, size: Option<[u32; 2]>) -> Result<(
         crate::testmode::record_fit(size); // never reshape real displays in tests
         return Ok(());
     }
-    let peer = ctx.conn.remote_address();
+    let peer = ctx.peer;
     let _one = DISPLAY_CHANGE.lock().await;
     // Put any current one back first (dropping it unmirrors and removes it).
     let old = FIT.lock().unwrap().take();
@@ -2629,7 +2639,7 @@ async fn fit(ctx: &SessionCtx, session: u64, size: Option<[u32; 2]>) -> Result<(
         }
         return Ok(());
     }
-    let peer = ctx.conn.remote_address();
+    let peer = ctx.peer;
     let done = tokio::task::spawn_blocking(move || match size {
         Some([w, h]) => x11_fit::fit(session, w, h).map(Some),
         None => x11_fit::restore(Some(session)),
@@ -2698,7 +2708,7 @@ async fn extend(ctx: &SessionCtx, session: u64, size: Option<[u32; 2]>, hidpi: b
     }
     #[cfg(target_os = "macos")]
     {
-        let peer = ctx.conn.remote_address();
+        let peer = ctx.peer;
         let _one = DISPLAY_CHANGE.lock().await;
         // This viewer's earlier one goes first (dropping it removes the display).
         let old: Vec<_> = {
@@ -2955,7 +2965,7 @@ async fn app_start(ctx: &SessionCtx, session: u64, bundle: &str, size: [u32; 2])
     #[cfg(target_os = "macos")]
     {
         use crate::app_session::Session;
-        let peer = ctx.conn.remote_address();
+        let peer = ctx.peer;
         let [w, h] = size;
         if !(640..=7680).contains(&w) || !(480..=4320).contains(&h) {
             say(false, Some(format!("This screen's size ({w}×{h}) is more than a display can be.")));
@@ -3221,7 +3231,7 @@ async fn set_layout(ctx: &SessionCtx, layout: Layout) -> Result<()> {
 /// `set_layout`, saying whether the layout took (the viewer has been told if it didn't).
 async fn try_layout(ctx: &SessionCtx, layout: Layout) -> Result<bool> {
     let worker = ctx.shared.clone();
-    let peer = ctx.conn.remote_address();
+    let peer = ctx.peer;
     info!("{peer}: layout {layout:?}");
     let applied = tokio::task::spawn_blocking(move || apply_layout(&worker, layout, None));
     match applied.await? {
@@ -3457,7 +3467,7 @@ async fn uni_stream(ctx: SessionCtx, mut stream: RecvStream) -> Result<()> {
         STREAM_INPUT => {
             let id = stream.id().into_u64();
             let Some(mut newest) = ctx.input_seen.take_over(id) else { return Ok(()) };
-            info!("{}: input stream open", ctx.conn.remote_address());
+            info!("{}: input stream open", ctx.peer);
             // (A view-only link's input goes nowhere, so it holds nothing down.)
             if perms.input {
                 INPUT_STREAMS.fetch_add(1, Ordering::Relaxed);
@@ -3546,17 +3556,17 @@ async fn uni_stream(ctx: SessionCtx, mut stream: RecvStream) -> Result<()> {
             crate::gamepad::release(ctx.driver);
             info!(
                 "{}: input stream closed after {events} events",
-                ctx.conn.remote_address()
+                ctx.peer
             );
         }
         STREAM_CLIPBOARD if !perms.clipboard => {
-            warn!("{}: clipboard is off for this link; ignored", ctx.conn.remote_address());
+            warn!("{}: clipboard is off for this link; ignored", ctx.peer);
         }
         STREAM_CLIPBOARD => {
             let (clip, paste) = crate::clip::receive(&mut stream).await?;
             info!(
                 "{}: clipboard with an image ({} bytes){}",
-                ctx.conn.remote_address(),
+                ctx.peer,
                 clip.image.as_ref().map_or(0, Vec::len),
                 if paste { ", pasting" } else { "" }
             );
