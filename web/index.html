@@ -942,7 +942,8 @@
       touch-action: manipulation; -webkit-user-select: none; user-select: none;
     }
     #key-bar button {
-      flex: none; min-width: 44px; height: 40px; padding: 0 8px; border: 0; border-radius: var(--radius-sm);
+      /* Nine of them, with their gaps, across a phone. */
+      flex: none; min-width: min(44px, (100vw - 38px) / 9); height: 40px; padding: 0; border: 0; border-radius: var(--radius-sm);
       background: transparent; color: var(--text); font: 600 17px var(--font); cursor: pointer;
       display: grid; place-items: center;
     }

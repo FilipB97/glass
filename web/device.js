@@ -3,6 +3,7 @@
 // this computer, capturing the mouse, sending the clipboard back, pausing while away,
 // and installing Glass as an app.
 
+import { readClipboard } from './clipboard.js';
 import { checkItem, menuItem, menuNote, menuSeparator } from './ui.js';
 
 const AWAKE_KEY = 'glass.awake';
@@ -15,7 +16,7 @@ function storage(fn) {
   try { return fn(localStorage); } catch { return undefined; }
 }
 
-export function createDevice({ ui, edges, push, control, log, input, screens, streams, displays, onPause, onPressure, onFloatWindow = () => {}, standalone, sendClip = (c) => control({ t: 'clipboard', text: c.text }) }) {
+export function createDevice({ ui, edges, push, control, log, input, screens, streams, displays, onPause, onPressure, onFloatWindow = () => {}, standalone, pasteHere, mayPaste, sendClip = (c) => control({ t: 'clipboard', text: c.text }) }) {
   const touch = matchMedia('(hover: none)').matches;
   let connected = false;
   let installPrompt; // Chromium's beforeinstallprompt, kept for the menu
@@ -203,18 +204,6 @@ export function createDevice({ ui, edges, push, control, log, input, screens, st
 
   let clipboardSync = storage((s) => s.getItem(CLIPBOARD_KEY)) === '1';
   let lastSent; // a fingerprint of the last clipboard sent, so an unchanged one isn't resent
-  /** This device's clipboard: text, rich text and an image, where present. */
-  async function readClipboard() {
-    if (!navigator.clipboard.read) return { text: await navigator.clipboard.readText() };
-    const clip = { text: '' };
-    for (const item of await navigator.clipboard.read()) {
-      const get = (type) => (item.types.includes(type) ? item.getType(type) : undefined);
-      if (!clip.text) clip.text = await (await get('text/plain'))?.text() ?? '';
-      clip.html ??= await (await get('text/html'))?.text();
-      clip.image ??= await get('image/png');
-    }
-    return clip;
-  }
   const fingerprint = (c) => `${c.text}\u0000${c.html ?? ''}\u0000${c.image?.size ?? ''}`;
   async function sendClipboard() {
     if (!clipboardSync || !connected || !document.hasFocus()) return;
@@ -227,15 +216,20 @@ export function createDevice({ ui, edges, push, control, log, input, screens, st
     } catch {}
   }
   // Chromium reads it by itself once allowed. Safari (and Firefox) read only in a tap, then
-  // show their own Paste button, so coming back offers that tap instead.
+  // show their own Paste button, so coming back offers that tap instead. A phone or tablet, which
+  // has no ⌘V to follow with, pastes it at once (`pasteHere`).
   const silentRead = Boolean(navigator.clipboard?.readText && navigator.userAgentData?.brands?.some((b) => b.brand === 'Chromium'));
   const tapRead = !silentRead && Boolean(navigator.clipboard?.read);
   const clipboardSupported = silentRead || tapRead;
   let offered = false;
   function offerClipboard() {
-    if (!clipboardSync || !connected || offered || document.visibilityState !== 'visible') return;
+    if (!clipboardSync || !connected || offered || document.visibilityState !== 'visible' || (pasteHere && !mayPaste())) return;
     offered = true;
     setTimeout(() => { offered = false; }, 8000);
+    if (pasteHere) {
+      ui.toast({ text: 'Copied something here?', icon: 'info', timeout: 8000, action: { label: 'Paste', run: pasteHere } });
+      return;
+    }
     ui.toast({
       text: 'Copied something here? Send it to the computer.',
       icon: 'info',

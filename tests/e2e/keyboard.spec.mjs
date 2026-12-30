@@ -52,7 +52,7 @@ test('the shortcut bar sends shortcuts with one tap', async ({ page }) => {
     await toggle(page, 'Shortcut bar');
     await expect(page.locator('#shortcut-bar')).toBeVisible();
     await host.clearInput();
-    await page.locator('#shortcut-bar button[title="App switcher"], #shortcut-bar button').first().click();
+    await page.locator('#shortcut-bar button[title="App switcher"]').click();
     await expect.poll(async () => (await host.input('keydown')).events.length).toBeGreaterThan(0);
     // Remembered across reloads.
     await page.reload();

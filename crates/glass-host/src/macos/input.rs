@@ -357,15 +357,11 @@ impl Injector {
         }
     }
 
-    /// Pastes the clipboard: Cmd+V, using the Cmd the client is already holding.
+    /// Pastes the clipboard: Cmd+V.
     pub fn paste(&mut self) {
-        self.tap_key(KVK_V);
-    }
-
-    /// Presses and releases a key with the currently held modifiers.
-    pub fn tap_key(&mut self, keycode: u16) {
-        self.handle(InputEvent::KeyDown { keycode });
-        self.handle(InputEvent::KeyUp { keycode });
+        for ev in paste_keys(&self.held) {
+            self.handle(ev);
+        }
     }
 
     /// Releases anything still held, e.g. when a client disconnects mid-drag.
@@ -499,6 +495,16 @@ fn mouse_button(button: u8, down: bool) -> Option<(CGEventType, CGMouseButton)> 
     })
 }
 
+/// Cmd+V, with the Cmd the client is holding (⌘V on its keyboard) or, for a Paste button on a
+/// phone, one of its own.
+fn paste_keys(held: &HashSet<u16>) -> Vec<InputEvent> {
+    let (down, up) = (InputEvent::KeyDown { keycode: KVK_V }, InputEvent::KeyUp { keycode: KVK_V });
+    if held.contains(&KVK_COMMAND) || held.contains(&KVK_RIGHT_COMMAND) {
+        return vec![down, up];
+    }
+    vec![InputEvent::KeyDown { keycode: KVK_COMMAND }, down, up, InputEvent::KeyUp { keycode: KVK_COMMAND }]
+}
+
 /// The modifier flags of the keys down: one held with its other-side twin let go still counts.
 fn held_flags(keys: impl Iterator<Item = u16>) -> CGEventFlags {
     CGEventFlags(keys.filter_map(modifier_flag).fold(0, |flags, flag| flags | flag.0))
@@ -579,6 +585,18 @@ impl crate::media::InputSink for Injector {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_paste_brings_its_own_command_key() {
+        let keys = |held: &[u16]| paste_keys(&held.iter().copied().collect());
+        let v = [InputEvent::KeyDown { keycode: KVK_V }, InputEvent::KeyUp { keycode: KVK_V }];
+        // ⌘V on the viewer's own keyboard: its ⌘ is down here already.
+        assert_eq!(keys(&[KVK_COMMAND]), v);
+        assert_eq!(keys(&[KVK_RIGHT_COMMAND]), v);
+        // A Paste button on a phone holds nothing: V alone would type a "v".
+        let (down, up) = (InputEvent::KeyDown { keycode: KVK_COMMAND }, InputEvent::KeyUp { keycode: KVK_COMMAND });
+        assert_eq!(keys(&[]), [&[down][..], &v, &[up]].concat());
+    }
 
     /// Posts nothing: only asks AppKit what an app would see.
     #[test]
