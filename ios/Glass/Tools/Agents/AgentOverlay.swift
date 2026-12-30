@@ -4,6 +4,8 @@ import SwiftUI
 struct AgentOverlay: View {
     let tool: AgentTools
     let picture: CGRect
+    /// The part of the picture for what lies on it, where that isn't the whole.
+    var clear: CGRect?
     /// The question is only a line, so what it's about can be used.
     @State private var small = false
     @Environment(\.accessibilityReduceMotion) private var still
@@ -22,7 +24,7 @@ struct AgentOverlay: View {
                         .allowsHitTesting(false).accessibilityHidden(true)
                 }
                 if let ask, !small, !typing {
-                    let place = Self.place(in: whole, picture: picture, about: about)
+                    let place = clear.map { (rect: $0, top: (about?.y ?? 0) > $0.midY) } ?? Self.place(in: whole, picture: picture, about: about)
                     AgentAskCard(tool: tool, ask: ask, more: tool.asks.count - 1) { small = true }
                         .id(ask.id)
                         .frame(maxWidth: 420)
@@ -32,8 +34,8 @@ struct AgentOverlay: View {
                 } else {
                     strip(ask, typing: typing)
                         .padding(.horizontal, 10).padding(.vertical, 10)
-                        .frame(width: whole.width, height: max(64, strip(whole).height), alignment: typing || picture.height < 140 ? .top : .bottom)
-                        .offset(y: picture.minY)
+                        .frame(width: (clear ?? whole).width, height: max(64, strip(whole).height), alignment: typing || picture.height < 140 ? .top : .bottom)
+                        .offset(x: clear?.minX ?? 0, y: picture.minY)
                 }
             }
             .animation(still ? nil : .smooth(duration: 0.28), value: tool.asks)

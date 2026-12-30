@@ -4,6 +4,8 @@ import SwiftUI
 struct DictationOverlay: View {
     let tool: DictationTools
     let picture: CGRect
+    /// The part of the picture for what lies on it, where that isn't the whole.
+    var clear: CGRect?
     @Environment(\.accessibilityReduceMotion) private var still
 
     var body: some View {
@@ -32,6 +34,7 @@ struct DictationOverlay: View {
         if !typing, whole.height - picture.maxY > 160 {
             return (CGRect(x: picture.minX, y: picture.maxY + 22, width: picture.width, height: whole.height - picture.maxY - 22 - edges.bottom), true)
         }
+        if let clear { return (clear, tool.caretLow || typing) }
         var room = picture
         if picture.minY <= 0 {
             // Clear of the edges, and of the buttons at the side.

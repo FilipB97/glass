@@ -22,7 +22,8 @@ extension GeometryProxy {
 }
 
 #if DEBUG
-/// To see layouts without the device: `-GlassFold horizontal`, `-GlassCanvas 669x951`, `-GlassOpen 127.0.0.1:21777`.
+/// To see layouts without the device: `-GlassFold horizontal`, `-GlassCanvas 669x951`,
+/// `-GlassEdges 12,0,20,60` (top, leading, bottom, trailing), `-GlassOpen 127.0.0.1:21777`.
 enum Debug {
     static func argument(_ name: String) -> String? { UserDefaults.standard.string(forKey: name) }
 
@@ -72,6 +73,11 @@ enum Debug {
         guard looks > 3, var target = try? await Native.resolve(argument("GlassAsleep") ?? "") else { return nil }
         target.token = argument("GlassToken")
         return Opening(id: "saved:office-pc", name: "Office PC", target: target)
+    }
+
+    static var edges: EdgeInsets {
+        let e = argument("GlassEdges")?.split(separator: ",").compactMap { Double($0) } ?? []
+        return e.count == 4 ? EdgeInsets(top: e[0], leading: e[1], bottom: e[2], trailing: e[3]) : EdgeInsets()
     }
 
     static var canvas: CGSize? {

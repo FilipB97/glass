@@ -34,10 +34,9 @@ struct TerminalDock: View {
     let tool: TerminalTools
     let edges: Arrangement.Edges
     let whole: CGSize
+    let side: Bool
     @State private var ending = false
     @State private var from: Double?
-
-    private var side: Bool { tool.place == .side }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -182,19 +181,38 @@ struct Room {
     var edges: Arrangement.Edges
     var fold: CGRect?
     var dock: CGRect?
+    /// The terminal is beside the picture, not under it.
+    var beside = false
 
     init(_ space: GeometryProxy, _ tool: TerminalTools) {
-        (whole, edges, fold) = (space.whole, space.edges, space.fold)
-        guard tool.docked else { return }
-        let dock = TerminalTools.dock(tool.place, tool.share, in: whole, raised: tool.raised)
+        self.init(space.whole, space.edges, space.fold, tool.docked ? tool.place : nil, tool.share, raised: tool.raised)
+    }
+
+    init(_ whole: CGSize, _ edges: Arrangement.Edges, _ fold: CGRect?, _ place: TerminalTools.Place?, _ share: Double, raised: CGFloat) {
+        (self.whole, self.edges, self.fold) = (whole, edges, fold)
+        guard let place else { return }
+        // The strip at the side stays the controls'.
+        var room = CGRect(origin: .zero, size: whole)
+        if edges.strip == .trailing { room.size.width -= edges.trailing }
+        if edges.strip == .leading { (room.origin.x, room.size.width) = (edges.leading, room.width - edges.leading) }
+        var dock = TerminalTools.dock(place, share, in: room.size, raised: raised).offsetBy(dx: room.minX, dy: 0)
+        beside = place == .side
+        // Folded, each has a half of its own.
+        if let fold, fold.height > fold.width, raised == 0 {
+            dock = CGRect(x: fold.maxX, y: 0, width: room.maxX - fold.maxX, height: whole.height)
+            beside = true
+        } else if let fold, fold.width >= fold.height, whole.height - raised - fold.maxY > 160 {
+            dock = CGRect(x: room.minX, y: fold.maxY, width: room.width, height: whole.height - raised - fold.maxY)
+            beside = false
+        }
         self.dock = dock
-        fold = nil
-        if tool.place == .side {
-            whole.width = dock.minX
-            edges.trailing = 0
+        self.fold = nil
+        if beside {
+            self.whole.width = fold.map { $0.height > $0.width && raised == 0 ? $0.minX : dock.minX } ?? dock.minX
+            self.edges.trailing = 0
         } else {
-            whole.height = dock.minY
-            edges.bottom = 0
+            self.whole.height = fold.map { $0.width >= $0.height && dock.minY == $0.maxY ? $0.minY : dock.minY } ?? dock.minY
+            self.edges.bottom = 0
         }
     }
 }

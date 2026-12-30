@@ -19,7 +19,10 @@ struct HomeScreen: View {
     var body: some View {
         NavigationStack {
             GeometryReader { room in
-                if let fold = room.fold {
+                let fold = room.fold
+                // Open like a book its two columns only make room for the fold: nothing moves away or starts over.
+                let book = fold.flatMap { $0.height > $0.width && room.size.width >= 800 && home.computers.count > 1 ? $0 : nil }
+                if let fold, book == nil {
                     let upright = fold.height > fold.width
                     let split = upright ? AnyLayout(HStackLayout(spacing: fold.width)) : AnyLayout(VStackLayout(spacing: fold.height))
                     let first = home.recent ?? home.computers.first
@@ -46,7 +49,7 @@ struct HomeScreen: View {
                         if home.computers.isEmpty {
                             welcome
                         } else {
-                            computers(wide: room.size.width >= 800)
+                            computers(wide: room.size.width >= 800, first: book.map { $0.minX - room.safeAreaInsets.leading - 20 }, gap: book?.width)
                         }
                     }
                     .frame(maxWidth: 1140)
@@ -105,6 +108,7 @@ struct HomeScreen: View {
             .interactiveDismissDisabled()
             .id(opening)
             #if DEBUG
+            .safeAreaPadding(Debug.edges)
             .frame(maxWidth: Debug.canvas?.width, maxHeight: Debug.canvas?.height)
             #endif
         }
@@ -187,18 +191,20 @@ struct HomeScreen: View {
         }
     }
 
-    @ViewBuilder private func computers(wide: Bool) -> some View {
+    @ViewBuilder private func computers(wide: Bool, first: CGFloat? = nil, gap: CGFloat? = nil) -> some View {
         let recent = home.recent ?? (home.computers.count == 1 ? home.computers.first : nil)
         let rest = home.computers.filter { $0.id != recent?.id }
         if wide, let recent, !rest.isEmpty {
-            HStack(alignment: .top, spacing: 20) {
+            HStack(alignment: .top, spacing: gap ?? 20) {
                 VStack(spacing: 16) {
                     tile(recent, big: true)
                     banners
                     invitation
                 }
-                .frame(maxWidth: .infinity)
-                grid(rest, minimum: 190)
+                .padding(.trailing, gap == nil ? 0 : 12)
+                .frame(width: first)
+                .frame(maxWidth: first == nil ? .infinity : nil)
+                grid(rest, minimum: gap == nil ? 190 : 150).padding(.leading, gap == nil ? 0 : 12)
             }
         } else {
             VStack(spacing: 16) {
@@ -268,7 +274,7 @@ private struct Tile: View {
         layout {
             ComputerPicture(computer: computer, space: space)
                 .aspectRatio(1.6, contentMode: .fit)
-                .frame(maxWidth: sideways ? 256 : .infinity)
+                .frame(maxWidth: sideways ? 360 : .infinity)
             VStack(alignment: .leading, spacing: 3) {
                 Text(computer.name)
                     .font(big ? .title3.weight(.semibold) : .subheadline.weight(.semibold))

@@ -4,11 +4,14 @@ import SwiftUI
 struct SoundOverlay: View {
     let tool: SoundTools
     let picture: CGRect
+    /// The part of the picture for what lies on it, where that isn't the whole.
+    var clear: CGRect?
     @Environment(\.accessibilityReduceMotion) private var still
 
     /// The picture has the whole screen: clear of its edges and of the buttons at its side.
     private var whole: Bool { picture.minY <= 0 }
     private var room: CGRect {
+        if let clear { return clear }
         guard whole else { return picture.insetBy(dx: 10, dy: 10) }
         let e = UIApplication.shared.window?.safeAreaInsets ?? .zero
         return CGRect(x: max(e.left, 12) + 56, y: max(e.top, 12), width: picture.width - max(e.left, 12) - max(e.right, 12) - 112, height: picture.height - max(e.top, 12) - max(e.bottom, 12))
@@ -140,7 +143,7 @@ private struct CameraPicture: View {
     var body: some View {
         let picture = tool.camera.picture
         let shape = picture.map { $0.size.width / max(1, $0.size.height) } ?? 4 / 3
-        let base: CGFloat = UIDevice.current.userInterfaceIdiom == .pad ? 220 : 136
+        let base: CGFloat = min(most.width, most.height) >= 540 ? 220 : 136
         let width = min(base * (large ? 1.7 : 1), most.width, most.height * shape)
         ZStack {
             Color(uiColor: .secondarySystemBackground)

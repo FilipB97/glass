@@ -11,9 +11,11 @@ GLASS_TEAM=<your team id> xcodegen && open Glass.xcodeproj
 ./e2e.sh                    # its tests, and a session with a fake computer, in a simulator
 ```
 
-The iPhone Duo's fold needs Xcode 27.1 or newer; without it everything else works. To see a layout
-without the device, a debug build takes `-GlassCanvas 951x669`, `-GlassFold horizontal` (or `vertical`)
-and `-GlassDemo YES`.
+For iPhone Duo, build with Xcode 27.1 or newer: only then does iOS give an app the whole of its
+displays, and say where it's folded. To see a layout without the device, a debug build on a 13-inch
+iPad takes `-GlassCanvas 951x669`, `-GlassEdges 12,0,20,60` (the strip at the side where the Duo
+keeps controls), `-GlassFold vertical` (like a book; `horizontal` with 669x951, like a laptop) and
+`-GlassDemo YES`.
 
 **Your own accounts server** (`glass config relay`): set `GLASS_BASE` in `project.yml`.
 

@@ -8,6 +8,8 @@ struct SessionScreen: View {
     @State private var session: SessionModel
     let close: () -> Void
     @State private var keyboard: CGFloat = 0
+    /// The controls on the picture, or beside it: shown or put away.
+    @State private var controls: Bool?
     @State private var viewing: URL?
     @State private var choosingPhotos = false
     @State private var choosingFiles = false
@@ -26,9 +28,12 @@ struct SessionScreen: View {
         GeometryReader { screen in
             let space = Room(screen, session.tools.terminal)
             let bend = space.fold
+            // Where the system keeps apps' buttons on an iPhone Duo, these are there too.
+            let strip = screen.edges.strip
             let a = Arrangement.of(
                 space.whole, edges: space.edges, aspect: session.aspect,
-                fold: bend, keyboard: keyboard, fill: session.fill, padOnly: session.padOnly
+                fold: bend, keyboard: keyboard, fill: session.fill, padOnly: session.padOnly,
+                aside: strip != nil, bare: controls == false
             )
             let book = bend.flatMap { $0.height > $0.width ? $0 : nil }
             let right = CGRect(x: book?.maxX ?? 0, y: 0, width: space.whole.width - (book?.maxX ?? 0), height: space.whole.height)
@@ -36,6 +41,9 @@ struct SessionScreen: View {
             let base = session.padOnly ? bend.flatMap { $0.width >= $0.height ? $0.maxY : nil } ?? 0 : 0
             let lower = CGRect(x: right.minX, y: base, width: right.width, height: right.height - base)
             let pane = a.centre.intersects(lower) ? a.centre.intersection(lower) : a.centre
+            // What lies on the picture keeps off the fold and the strip.
+            let over = a.header == nil && a.deck == nil && (strip != nil || book != nil)
+                ? a.picture.intersection(pane).insetBy(dx: 12, dy: 12) : nil
             ZStack(alignment: .topLeading) {
                 Color.black
                 Hosted(view: session.screen).at(a.picture)
@@ -58,35 +66,42 @@ struct SessionScreen: View {
                         Deck(session: session, buttons: a.buttons, split: book != nil)
                             .at(deck.intersection(lower)).transition(.opacity)
                     }
-                    if a.header == nil, keyboard == 0, space.dock == nil || session.tools.terminal.raised == 0, session.live, session.picture {
+                    if let strip {
+                        let foot = max(screen.edges.bottom, 10)
+                        Controls(session: session, open: $controls, place: a.deck == nil ? .strip : .stripOnly, brief: keyboard > 0 || session.tools.terminal.raised > 0, leading: strip == .leading, menu: menu, close: leave)
+                            .padding(strip == .leading ? .leading : .trailing, max(2, (screen.edges.stripWidth - Controls.width) / 2))
+                            .padding(.bottom, max(keyboard, session.tools.terminal.raised) + foot)
+                            .frame(width: screen.whole.width, height: screen.whole.height, alignment: strip == .leading ? .bottomLeading : .bottomTrailing)
+                    } else if a.header == nil, keyboard == 0, space.dock == nil || session.tools.terminal.raised == 0, session.live, session.picture {
                         // Beside the picture if there's room there, and never on the camera's side.
                         let margin = (space.whole.width - space.whole.height * session.aspect) / 2
-                        Controls(session: session, beside: margin > Controls.width + 12, leading: book == nil && cameraIsTrailing, menu: menu, close: leave)
+                        Controls(session: session, open: $controls, place: margin > Controls.width + 12 ? .beside : .over, leading: book == nil && cameraIsTrailing, menu: menu, close: leave)
                             .padding(.horizontal, margin > Controls.width + 12 ? max(8, (margin - Controls.width) / 2) : 10)
                             .padding(.vertical, 10)
                             .frame(width: book == nil ? space.whole.width : pane.width, height: space.whole.height, alignment: book == nil && cameraIsTrailing ? .leading : .trailing)
                             .offset(x: book == nil ? 0 : pane.minX)
                     }
                 }
-                ToolOverlays(session: session, picture: a.picture)
+                ToolOverlays(session: session, picture: a.picture, clear: over)
                 if session.explain && session.live && session.picture {
                     Color.black.opacity(0.52).accessibilityHidden(true)
                 }
                 Cover(session: session, leave: leave).at(pane)
                 Notices(session: session, view: { viewing = $0 }).at(CGRect(x: pane.minX, y: max(pane.minY, a.picture.minY), width: pane.width, height: max(120, pane.maxY - max(pane.minY, a.picture.minY))))
                 if let dock = space.dock {
-                    TerminalDock(tool: session.tools.terminal, edges: screen.edges, whole: screen.whole).at(dock)
+                    TerminalDock(tool: session.tools.terminal, edges: screen.edges, whole: screen.whole, side: space.beside).at(dock)
                 }
             }
             .frame(width: screen.whole.width, height: screen.whole.height, alignment: .topLeading)
             .ignoresSafeArea()
             .animation(still ? nil : .smooth(duration: 0.32), value: a)
+            // The status bar has room over the picture only where there's a header.
+            .statusBarHidden(UIDevice.current.userInterfaceIdiom == .phone && screen.whole.width > screen.whole.height || session.tools.displays.edgeToEdge)
         }
         .ignoresSafeArea(.keyboard)
         .background(.black)
         .environment(\.colorScheme, .dark)
         .preferredColorScheme(.dark)
-        .statusBarHidden(keyboardless || session.tools.displays.edgeToEdge)
         .persistentSystemOverlays(.hidden)
         .defersSystemGestures(on: .all)
         .task { session.begin() }
@@ -115,9 +130,7 @@ struct SessionScreen: View {
         .onChange(of: photos) { sendPhotos() }
     }
 
-    /// The status bar has room over the picture only where there's a header.
-    private var keyboardless: Bool { UIDevice.current.userInterfaceIdiom == .phone && UIApplication.shared.scene?.effectiveGeometry.interfaceOrientation.isLandscape == true }
-
+    /// Where both sides are kept equally clear, only this says which one has the camera.
     private var cameraIsTrailing: Bool {
         UIDevice.current.userInterfaceIdiom == .phone && UIApplication.shared.scene?.effectiveGeometry.interfaceOrientation == .landscapeLeft
     }
@@ -394,21 +407,28 @@ struct Pressed: ButtonStyle {
 private struct Controls: View {
     @Bindable var session: SessionModel
     static let width: CGFloat = 50
-    /// They have a place of their own, off the picture.
-    let beside: Bool
+    enum Place {
+        /// On the picture, or in the room next to it.
+        case over, beside
+        /// In the strip at the side: they can be put away for a larger picture, or there's nothing to gain by it.
+        case strip, stripOnly
+    }
+    @Binding var open: Bool?
+    let place: Place
+    /// Little height is left.
+    var brief = false
     let leading: Bool
     let menu: SessionMenu
     let close: () -> Void
-    @State private var open: Bool?
     @Environment(\.accessibilityReduceMotion) private var still
 
     /// Out of the way until it's asked for, unless it isn't in the way.
-    private var isOpen: Bool { open ?? beside }
+    private var isOpen: Bool { place == .stripOnly || brief || (open ?? (place != .over)) }
 
     var body: some View {
         HStack(spacing: 10) {
             if leading { bar }
-            if session.shortcuts { shortcuts }
+            if session.shortcuts, place != .stripOnly, !brief { shortcuts }
             if !leading { bar }
         }
         .animation(still ? nil : .smooth(duration: 0.26), value: isOpen)
@@ -427,17 +447,23 @@ private struct Controls: View {
         VStack(spacing: 0) {
             if isOpen {
                 item("Disconnect", "xmark", act: close)
-                if session.canInput {
+                if session.canInput, !brief {
                     item("Keyboard", "keyboard") { session.show(keyboard: true) }
                     item("Shortcuts", "command", on: session.shortcuts) { session.shortcuts.toggle() }
                     DictateButton(tool: session.tools.dictation, width: Self.width)
                     item("Paste", "doc.on.clipboard") { session.paste() }
                 }
-                item(session.zoom > 1.01 ? "Fit" : "Fill", session.zoom > 1.01 ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right", on: session.zoom > 1.01) { session.toggleFill() }
+                if session.padOnly, !brief {
+                    item("Show screen", "display") { session.padOnly = false }
+                } else if !brief {
+                    item(session.zoom > 1.01 ? "Fit" : "Fill", session.zoom > 1.01 ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right", on: session.zoom > 1.01) { session.toggleFill() }
+                }
                 MoreButton(menu: menu) { icon("ellipsis") }
-                item("Hide the controls", leading ? "chevron.left" : "chevron.right") {
-                    session.shortcuts = false
-                    open = false
+                if place != .stripOnly, !brief {
+                    item("Hide the controls", leading ? "chevron.left" : "chevron.right") {
+                        session.shortcuts = false
+                        open = false
+                    }
                 }
             } else {
                 item("Show the controls", leading ? "chevron.right" : "chevron.left") { open = true }

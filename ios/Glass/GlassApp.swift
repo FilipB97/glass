@@ -40,7 +40,7 @@ struct GlassApp: App {
         #if DEBUG
         if let size = Debug.canvas {
             // The window is never smaller than its scene: a device of another size inside it.
-            HomeScreen(home: home).frame(width: size.width, height: size.height).clipped().border(.gray).frame(maxWidth: .infinity, maxHeight: .infinity).background(.gray.opacity(0.3))
+            HomeScreen(home: home).safeAreaPadding(Debug.edges).frame(width: size.width, height: size.height).clipped().border(.gray).frame(maxWidth: .infinity, maxHeight: .infinity).background(.gray.opacity(0.3))
         } else {
             HomeScreen(home: home)
         }

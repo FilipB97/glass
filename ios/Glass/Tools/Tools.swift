@@ -150,15 +150,17 @@ final class Tools {
 struct ToolOverlays: View {
     let session: SessionModel
     let picture: CGRect
+    /// The part of the picture for what lies on it, where that isn't the whole.
+    var clear: CGRect?
 
     var body: some View {
         let t = session.tools
         ZStack(alignment: .topLeading) {
             DisplayOverlay(tool: t.displays, picture: picture)
             InputOverlay(tool: t.input, picture: picture)
-            SoundOverlay(tool: t.sound, picture: picture)
-            AgentOverlay(tool: t.agents, picture: picture)
-            DictationOverlay(tool: t.dictation, picture: picture)
+            SoundOverlay(tool: t.sound, picture: picture, clear: clear)
+            AgentOverlay(tool: t.agents, picture: picture, clear: clear)
+            DictationOverlay(tool: t.dictation, picture: picture, clear: clear)
             ComputerOverlay(tool: t.computer, picture: picture)
         }
     }
