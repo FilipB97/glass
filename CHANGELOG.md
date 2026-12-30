@@ -8,6 +8,7 @@ What changed in each release of Glass. `glass update` (or the Glass app) install
 
 - **Scrolling and typing show at once.** In the Glass app on a Mac, what you scroll moves and what you type appears before the other computer has answered. It learns how each page behaves and steps back when it can't tell. Turn it off under … › This device.
 - **Sharp text in full colour, without lowering the frame rate.** Coloured text no longer smears while things move: every pixel keeps its own colour (HEVC 4:4:4, up to 120 frames a second on a fast connection). In the Glass app on a Mac and in Chrome; other viewers can join without losing it for you if they can decode it. (Update Glass on both computers.)
+- **The Sharp text switch in the Glass app always works.** When someone else, or another window, already had sharp text on, turning it on in the app did nothing. Turning it off also brings the picture back to the window's size.
 - **Less delay when a lot is moving.** The Mac you connect to now sizes each picture to arrive on time, instead of falling behind and skipping some. That also fixes large screens on slow connections, where the picture could fail to appear.
 
 ### Mac and Windows app

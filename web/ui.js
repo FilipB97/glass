@@ -649,7 +649,7 @@ export function createUI({ onOpenMachines, onSelectMachine, onWakeMachine = () =
     if (sharpAvailable) {
       items.push(
         menuSeparator(),
-        checkItem('Sharp text', sharpMode === 'off' ? 'for reading' : sharpMode === '4:4:4' ? 'on · 4:4:4' : 'on', sharpOn, (on) => onSharp?.(on), { close: true }),
+        checkItem('Sharp text', !sharpOn || sharpMode === 'off' ? 'for reading' : sharpMode === '4:4:4' ? 'on · 4:4:4' : 'on', sharpOn, (on) => onSharp?.(on), { close: true }),
       );
     }
     // Fit this device: the Mac's desktop in this screen's shape, no black bars.
