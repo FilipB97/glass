@@ -126,6 +126,16 @@ it("neither the page nor a header can say who the viewer is", async ({ host }) =
   expect(log()).not.toContain(claimed);
 });
 
+it("allow-from can't be got around through a proxy on this computer", async ({ page, host }) => {
+  host.cli('config', 'allow-from', '100.64.0.0/10');
+  // What comes through one (`tailscale serve`) seems to be this computer, as these do.
+  await expect.poll(() => handshake(host, host.base)).toBe(403);
+  // This computer itself still gets in, over WebTransport.
+  await page.goto(host.url());
+  await expectVideo(page);
+  expect(overSocket(host)).toBe(0);
+});
+
 /** A link in front of the host that can be slowed down (bytes a second to the browser). */
 async function slowLink(host) {
   const link = { rate: Infinity, port: await freePort('tcp') };

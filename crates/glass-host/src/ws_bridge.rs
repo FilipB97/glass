@@ -15,12 +15,14 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use axum::extract::ConnectInfo;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::http::StatusCode;
+use axum::response::IntoResponse;
 use axum::routing::get;
 use bytes::{BufMut, Bytes, BytesMut};
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
 use tokio::sync::mpsc;
-use tracing::info;
+use tracing::{info, warn};
 use wtransport::{Connection, RecvStream, SendStream};
 
 use crate::remote::{Admit, FrameGate, bridge_secret, video_backlog};
@@ -46,6 +48,10 @@ pub fn routes(wt_port: u16, dial: IpAddr) -> axum::Router {
     axum::Router::new().route(
         "/ws",
         get(move |ConnectInfo(peer): ConnectInfo<SocketAddr>, upgrade: WebSocketUpgrade| async move {
+            if address_hidden(&crate::settings::load().allow_from, peer.ip()) {
+                warn!("{peer}: refused a WebSocket: allow-from is set, and this may be a proxy's address");
+                return StatusCode::FORBIDDEN.into_response();
+            }
             upgrade.max_message_size(MAX_MESSAGE).on_upgrade(move |socket| async move {
                 info!("{peer}: connecting over a WebSocket");
                 if let Err(e) = bridge(socket, peer, wt_port, dial).await {
@@ -54,6 +60,13 @@ pub fn routes(wt_port: u16, dial: IpAddr) -> axum::Router {
             })
         }),
     )
+}
+
+/// Whether `allow_from` can't be checked. Unlike WebTransport, a WebSocket gets through a proxy
+/// on this computer (`tailscale serve`, or the owner's own): the viewer then seems to be this
+/// computer, which `allow_from` always lets in.
+fn address_hidden(allow_from: &[String], peer: IpAddr) -> bool {
+    !allow_from.is_empty() && crate::oauth::is_this_computer(peer)
 }
 
 fn session_url(peer: SocketAddr, wt_port: u16, dial: IpAddr) -> String {
@@ -313,6 +326,17 @@ mod tests {
         // A dual-stack listener sees IPv4 viewers this way.
         let url = session_url("[::ffff:100.64.0.7]:5000".parse().unwrap(), 4433, dial);
         assert_eq!(viewer(url.strip_prefix("https://127.0.0.1:4433").unwrap()), Some("100.64.0.7:5000".parse().unwrap()));
+    }
+
+    #[test]
+    fn a_proxy_is_no_way_around_allow_from() {
+        let rules = ["100.64.0.0/10".to_string()];
+        for proxied in ["127.0.0.1", "::1", "::ffff:127.0.0.1"] {
+            assert!(address_hidden(&rules, proxied.parse().unwrap()), "{proxied}");
+            assert!(!address_hidden(&[], proxied.parse().unwrap()), "{proxied}, nothing to check");
+        }
+        // Another computer's address is its own: the session checks it, as for WebTransport.
+        assert!(!address_hidden(&rules, "192.0.2.7".parse().unwrap()));
     }
 
     #[test]
