@@ -12,6 +12,7 @@ import { hostIdFor, rtpPictureOverdue, rtpVideoStats, serveRtc } from './rtc.js'
 import { LosslessOverlay, supported as rtpLosslessSupported } from './rtp-lossless.js';
 import { closeAll } from './lossless-parts.js';
 import { imageRequests } from './clip-image.js';
+import { readClipboard } from './clipboard.js';
 import { createChat } from './chat.js';
 import { loadProfile, saveProfile } from './keyboard-profile.js';
 import { answerPasskey } from './passkey.js';
@@ -379,6 +380,36 @@ function sendClip({ text = '', html, image }, paste = false) {
   else control({ t: 'clipboard', text, ...(html && { html }), paste });
 }
 
+// Safari holds the page up until its own Paste is tapped, and with it all that the worker sends
+// and gets. The host lets a viewer go that says nothing for 15 seconds: too late to paste.
+const PASTE_WITHIN_MS = 12_000;
+/** This device's clipboard, pasted on the Mac. In a tap: Safari then shows its own Paste, to tap too. */
+async function pasteHere() {
+  const offline = () => ui.toast({ text: 'Not pasted: Glass is not connected right now.' });
+  if (!live) return offline();
+  const asked = performance.now();
+  const from = session;
+  worker.postMessage({ type: 'heldUp', on: true });
+  try {
+    const clip = await readClipboard().finally(() => worker.postMessage({ type: 'heldUp', on: false }));
+    if (performance.now() - asked > PASTE_WITHIN_MS) {
+      ui.toast({ text: 'Not pasted: that took too long. Try again.' });
+      return;
+    }
+    if (!live || session !== from) return offline();
+    if (!clip.text && !clip.html && !clip.image) {
+      ui.toast({ text: 'Nothing to paste: copy something on this device first.' });
+      return;
+    }
+    sendClip(clip, true);
+    log('info', 'paste: sent this device\'s clipboard after a tap', { length: clip.text.length, html: Boolean(clip.html), image: clip.image?.size });
+  } catch (e) {
+    log('info', `paste: this device's clipboard wasn't read: ${e.message ?? e}`);
+    ui.toast({ text: 'Not pasted. Tap Paste, then the Paste button your device shows.' });
+  }
+}
+const mayPaste = () => perms.input && perms.clipboard && Boolean(navigator.clipboard?.read);
+
 const statusEl = document.getElementById('status');
 // Friendly machine names from the last machines.json, by machine id.
 let machineNames = {};
@@ -533,7 +564,7 @@ if (dictation.supported) {
     dictation.attach(b, () => ({ field: beside.querySelector(field) }));
   }
 }
-const keyBar = mobile ? createKeyBar({ keySink: document.getElementById('keys'), screens, sendCombo: (keys) => input.sendCombo(keys), K, storage, watch: (on) => control({ t: 'watchTextFocus', on }), onKeyboard: (area) => input.setVisible(area), dictate: keyDictate }) : null;
+const keyBar = mobile ? createKeyBar({ keySink: document.getElementById('keys'), screens, sendCombo: (keys) => input.sendCombo(keys), K, storage, watch: (on) => control({ t: 'watchTextFocus', on }), onKeyboard: (area) => input.setVisible(area), paste: pasteHere, dictate: keyDictate }) : null;
 
 const ui = createUI({
   onOpenMachines: loadMachines,
@@ -860,6 +891,8 @@ const device = createDevice({
   screens,
   streams: () => (rtpVideo ? videos : canvases).slice(0, streamCount),
   sendClip: (clip) => sendClip(clip),
+  pasteHere: mobile ? pasteHere : undefined,
+  mayPaste,
   displays: () => displays,
   onFloatWindow: (open) => {
     floatWindow = open;
@@ -1291,6 +1324,7 @@ function onControl(msg) {
       features = msg.features ?? {};
       inputAllowed = perms.input;
       keyBar?.connected(perms.input);
+      keyBar?.setPaste(mayPaste());
       dictation.connected(perms.input, features.dictate);
       keyBar?.setDictate(dictation.usable);
       input.setGestures(perms.input && msg.features?.gestures);

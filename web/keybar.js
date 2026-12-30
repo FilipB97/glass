@@ -20,9 +20,10 @@ const BAR_GAP_PX = 6; // under the row of keys (its margin)
 /**
  * @param onKeyboard  told what the on-screen keyboard leaves visible ({ top, bottom }, page
  *                    pixels) while it's up, and undefined once it's gone
+ * @param paste      () => void, pastes this device's clipboard on the computer
  * @param dictate    dictation's button, if this browser can do it: goes before the one that hides the keyboard
  */
-export function createKeyBar({ keySink, screens, sendCombo, K, storage, watch, onKeyboard = () => {}, dictate }) {
+export function createKeyBar({ keySink, screens, sendCombo, K, storage, watch, onKeyboard = () => {}, paste, dictate }) {
   const vv = window.visualViewport;
   let auto = storage((s) => s.getItem(AUTO_KEY)) !== '0';
   let canInput = false;
@@ -76,6 +77,13 @@ export function createKeyBar({ keySink, screens, sendCombo, K, storage, watch, o
     b.addEventListener('contextmenu', (e) => e.preventDefault());
     item(b);
   }
+  const pasteKey = document.createElement('button');
+  pasteKey.type = 'button';
+  pasteKey.title = 'Paste';
+  pasteKey.setAttribute('aria-label', 'Paste');
+  pasteKey.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="2.5" width="8" height="4" rx="1.2"/><path d="M16 4.5h1.5a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2h-11a2 2 0 0 1-2-2v-13a2 2 0 0 1 2-2H8"/></svg>';
+  pasteKey.addEventListener('click', () => paste());
+  item(pasteKey);
   if (dictate) item(dictate);
   const hide = document.createElement('button');
   hide.type = 'button';
@@ -169,6 +177,10 @@ export function createKeyBar({ keySink, screens, sendCombo, K, storage, watch, o
     },
     /** Asks for as much as this needs: something else asked for more. */
     watch: sendWatch,
+    /** Whether there's a button to paste: only for those who may. */
+    setPaste(on) {
+      pasteKey.parentElement.classList.toggle('hidden', !on);
+    },
     /** Whether there's a button for dictation: only for those who may type. */
     setDictate(on) {
       dictate?.parentElement.classList.toggle('hidden', !on);

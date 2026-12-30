@@ -260,6 +260,35 @@ test('an attempt that hangs is given up on', async () => {
   w.leave();
 });
 
+test('while the page is held up (Safari asking about the clipboard), silence isn\'t the connection\'s', async () => {
+  const w = await startWorker();
+  const [a] = w.transports;
+  const seconds = (n) => { for (let i = 0; i < n; i++) { skew += 1000; w.tick(); } };
+  a.open();
+  await hello(a);
+  w.send({ type: 'heldUp', on: true });
+  seconds(12);
+  w.send({ type: 'heldUp', on: false });
+  seconds(9);
+  await pause(5);
+  assert.equal(a.isClosed, false);
+  // Still nothing, with the page going again: now it is the connection.
+  seconds(3);
+  await until(() => a.isClosed, 'a silent connection left');
+  w.leave();
+});
+
+test('a page that never says it goes on is not waited for past what the host waits', async () => {
+  const w = await startWorker();
+  const [a] = w.transports;
+  a.open();
+  await hello(a);
+  w.send({ type: 'heldUp', on: true });
+  for (let i = 0; i < 28; i++) { skew += 1000; w.tick(); }
+  await until(() => a.isClosed, 'a silent connection left');
+  w.leave();
+});
+
 test('a handshake hung after the transport came up is given up on too', async () => {
   const w = await startWorker();
   const [a] = w.transports;

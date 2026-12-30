@@ -22,6 +22,7 @@ const PRECONNECT_MAX_MS = 8000;
 const SILENCE_TIMEOUT_MS = 3000;
 // Until the first picture: reconnecting only restarts a large keyframe that's on its way.
 const FIRST_SILENCE_TIMEOUT_MS = 10000;
+const HELD_UP_MS = 15000; // after that long without a word the host lets this viewer go anyway
 // The host answers pings but reads no more of our input: its stream is stuck (seen in
 // Chromium on Android, on cellular).
 // Pongs come every PING_INTERVAL_MS, so this is just under two of them.
@@ -85,6 +86,7 @@ let micSeq = 0;
 let micIn; // MessagePort of the main thread's mic worklet
 let transport;
 let lastRxMs = 0;
+let heldUpUntil = 0; // the page is, so nothing can come in: the silence isn't the connection's
 let kill; // ends the current session's read loop even if the transport never reports closing
 let wake; // resolves the reconnect backoff early
 let aborted = false; // this session or attempt was ended on purpose: see endAttempt
@@ -232,6 +234,9 @@ self.onmessage = async ({ data }) => {
     wake?.();
   } else if (data.type === 'visible') {
     setVisible(data.visible);
+  } else if (data.type === 'heldUp') {
+    lastRxMs = performance.now();
+    heldUpUntil = data.on ? lastRxMs + HELD_UP_MS : 0;
   } else if (data.type === 'audioPort') {
     audioPort = data.port;
     // Underruns are normal when a sound ends; count them for the stats instead of logging.
@@ -912,6 +917,7 @@ function startSound() {
 }
 
 function tick() {
+  if (performance.now() < heldUpUntil) lastRxMs = performance.now();
   // A page that isn't showing never gets a picture: don't keep sound waiting for it.
   if (soundWaiting && performance.now() - connectedAt > SOUND_WAIT_MS) startSound();
   // Still coming up after all this time: give up on this attempt.

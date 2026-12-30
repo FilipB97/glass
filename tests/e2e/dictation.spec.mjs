@@ -254,7 +254,7 @@ it('on a phone it is on the keyboard\'s row, left of the one that hides it', asy
   await page.evaluate(() => { const k = document.getElementById('keys'); k.inputMode = ''; k.focus(); window.keyboard(336); });
   const bar = page.locator('#key-bar');
   await expect(bar).toBeVisible();
-  expect(await bar.locator('button').evaluateAll((all) => all.map((b) => b.getAttribute('aria-label')))).toEqual(['Escape', 'Tab', 'Left', 'Up', 'Down', 'Right', 'Dictate', 'Hide keyboard']);
+  expect(await bar.locator('button').evaluateAll((all) => all.map((b) => b.getAttribute('aria-label')))).toEqual(['Escape', 'Tab', 'Left', 'Up', 'Down', 'Right', 'Paste', 'Dictate', 'Hide keyboard']);
   const box = await bar.boundingBox();
   expect(box.x).toBeGreaterThanOrEqual(0);
   expect(box.x + box.width).toBeLessThanOrEqual(390);
