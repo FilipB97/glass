@@ -2,11 +2,13 @@
 
 What changed in each release of Glass. `glass update` (or the Glass app) installs the newest; every build is on [GitHub Releases](https://github.com/Ntarasiuk/glass/releases).
 
-## Unreleased
+## 0.30.1
+
+December 30, 2026
 
 ### Viewer
 
-- **Text isn't typed twice from some Android keyboards.** A keyboard that went back to a word or number it had just finished could turn 110 into 1110, and deleting a letter could type the word again. Thanks to @limchang for [finding out why](https://github.com/Ntarasiuk/glass/issues/387).
+- **Text isn't typed twice from some Android keyboards.** Samsung's keyboard could turn 110 into 1110: it went back to what it had just typed, and Glass typed that again. Deleting a letter could do the same. Two spaces can now type a full stop too, if your keyboard does that. Thanks to @limchang for [finding out why, and how to fix it](https://github.com/Ntarasiuk/glass/issues/387).
 
 ## 0.30.0
 
