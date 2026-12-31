@@ -260,6 +260,86 @@ test('a shifted character from a keyboard that reports no Shift (iPhone `@`) bri
   assert.deepEqual(keys(), [['down', K.Digit2], ['up', K.Digit2]]);
 });
 
+// ---- Shift on the Mac is the one held here, whatever was pressed around it ----
+
+/** Presses and lets go as told, and names the keys that reached the Mac with Shift down. */
+function shiftedOnMac(options, press) {
+  const { key, sent } = setup({ macViewer: false, ...options });
+  press(key);
+  const down = new Set();
+  const typed = [];
+  for (const [kind, code] of sent) {
+    if (kind === Input.KEY_UP) down.delete(code);
+    if (kind !== Input.KEY_DOWN) continue;
+    down.add(code);
+    if (code !== K.ShiftLeft && code !== K.ShiftRight) typed.push([code, down.has(K.ShiftLeft) || down.has(K.ShiftRight)]);
+  }
+  return { typed, down: [...down] };
+}
+
+for (const shift of ['ShiftLeft', 'ShiftRight']) {
+  test(`Caps Lock: ${shift} pressed before the last letter is up still makes a bracket`, () => {
+    const { typed, down } = shiftedOnMac({}, (key) => {
+      key('keydown', 'KeyA', { key: 'A' });
+      key('keydown', shift, { key: 'Shift', shiftKey: true });
+      key('keyup', 'KeyA', { key: 'a', shiftKey: true });
+      key('keydown', 'Digit9', { key: '(', shiftKey: true });
+      key('keyup', 'Digit9', { key: '(', shiftKey: true });
+      key('keyup', shift, { key: 'Shift' });
+    });
+    assert.deepEqual(typed, [[K.KeyA, true], [K.Digit9, true]]);
+    assert.deepEqual(down, []);
+  });
+
+  test(`Caps Lock: a letter after ${shift} came up is still a capital`, () => {
+    const { typed, down } = shiftedOnMac({}, (key) => {
+      key('keydown', 'KeyA', { key: 'A' });
+      key('keydown', shift, { key: 'Shift', shiftKey: true });
+      key('keyup', shift, { key: 'Shift' });
+      key('keydown', 'KeyB', { key: 'B' });
+      key('keyup', 'KeyA', { key: 'A' });
+      key('keyup', 'KeyB', { key: 'B' });
+    });
+    assert.deepEqual(typed, [[K.KeyA, true], [K.KeyB, true]]);
+    assert.deepEqual(down, []);
+  });
+
+  test(`${shift} whose release never came doesn't stay down on the Mac`, () => {
+    // Windows says nothing of the first of two Shifts let go.
+    const { typed, down } = shiftedOnMac({}, (key) => {
+      key('keydown', shift, { key: 'Shift', shiftKey: true });
+      key('keydown', 'BracketLeft', { key: '[' });
+      key('keyup', 'BracketLeft', { key: '[' });
+    });
+    assert.deepEqual(typed, [[K.BracketLeft, false]]);
+    assert.deepEqual(down, []);
+  });
+}
+
+test('Caps Lock: a digit pressed before the last letter is up is a digit', () => {
+  const { typed, down } = shiftedOnMac({}, (key) => {
+    key('keydown', 'KeyA', { key: 'A' });
+    key('keydown', 'Digit0', { key: '0' });
+    key('keyup', 'KeyA', { key: 'A' });
+    key('keyup', 'Digit0', { key: '0' });
+  });
+  assert.deepEqual(typed, [[K.KeyA, true], [K.Digit0, false]]);
+  assert.deepEqual(down, []);
+});
+
+test('Caps Lock: AltGr makes a Polish capital', () => {
+  const { typed, down } = shiftedOnMac({ windowsViewer: true, pcKeyboard: true }, (key) => {
+    key('keydown', 'ControlLeft', { key: 'Control', ctrlKey: true });
+    key('keydown', 'AltRight', { key: 'AltGraph', ctrlKey: true, altKey: true });
+    key('keydown', 'KeyC', { key: 'Ć' });
+    key('keyup', 'KeyC', { key: 'Ć' });
+    key('keyup', 'ControlLeft', { key: 'Control' });
+    key('keyup', 'AltRight', { key: 'AltGraph' });
+  });
+  assert.deepEqual(typed, [[K.AltRight, false], [K.KeyC, true]]);
+  assert.deepEqual(down, []);
+});
+
 // ---- AltGr on Windows: a Ctrl nobody pressed, and right after it the right Alt ----
 
 const windowsPC = () => {

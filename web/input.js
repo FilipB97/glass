@@ -978,8 +978,8 @@ export function attachInput({
   // ---- Keyboard ----
 
   const heldKeys = new Set();
-  // Keys that arrived shifted with no Shift down (an on-screen keyboard: Shift is a state
-  // there, never a key event), so this page pressed Shift for them.
+  // Keys that arrived shifted with no Shift down (Caps Lock, or an on-screen keyboard: Shift
+  // is a state there, never a key event), so this page pressed Shift for them.
   const synthShift = new Set();
   // Remember a text press until its real up: changing modifiers must not change its route.
   const textKeys = new Set();
@@ -1004,7 +1004,21 @@ export function attachInput({
     }
   }
   function releaseSynthShift(keycode) {
-    if (synthShift.delete(keycode) && !synthShift.size) send(Input.KEY_UP, { keycode: KVK_SHIFT });
+    // The left Shift is the same key on the computer: let go, it's up; held, it stays down.
+    if (keycode === KVK_SHIFT) synthShift.clear();
+    if (synthShift.delete(keycode) && !synthShift.size && !heldKeys.has(KVK_SHIFT)) send(Input.KEY_UP, { keycode: KVK_SHIFT });
+  }
+  /** Has the computer hold Shift for this key, or not, as its own event says. */
+  function shiftFor(keycode, shifted) {
+    if (!shifted) {
+      // One pressed for the last key, still down (Caps Lock), or one whose release never came:
+      // Windows says nothing of the first of two Shifts let go.
+      for (const key of synthShift) releaseSynthShift(key);
+      releaseKeys((k) => SHIFT_KEYCODES.includes(k));
+    } else if (!SHIFT_KEYCODES.some((k) => heldKeys.has(k))) {
+      if (!synthShift.size) send(Input.KEY_DOWN, { keycode: KVK_SHIFT });
+      synthShift.add(keycode);
+    }
   }
   function releaseAllKeys() {
     releaseKeys();
@@ -1012,10 +1026,11 @@ export function attachInput({
     cmdForCtrl = false;
   }
 
-  /** `key` is a character that's this same key with Shift on a US layout (`@` on Digit2). */
+  /** `key` is a capital (`Ć` too), or this same key with Shift on a US layout (`@` on Digit2). */
   function needsShift(key, keycode) {
-    const k = [...(key ?? '')].length === 1 ? charToKey(key) : undefined;
-    return Boolean(k?.shift && k.keycode === keycode);
+    if ([...(key ?? '')].length !== 1) return false;
+    const k = charToKey(key);
+    return key !== key.toLowerCase() || Boolean(k?.shift && k.keycode === keycode);
   }
 
   function tapKey(keycode, shift) {
@@ -1188,10 +1203,7 @@ export function attachInput({
     // An iPhone's keyboard sends `@` as Digit2 with no Shift at all (its 123 layer isn't
     // shifted), so a key whose character needs Shift on its own key gets one too.
     const shifted = e.shiftKey || (!e.ctrlKey && !e.metaKey && !e.altKey && needsShift(e.key, keycode));
-    if (shifted && !MODIFIER_KEYCODES.has(keycode) && !SHIFT_KEYCODES.some((k) => heldKeys.has(k))) {
-      if (!synthShift.size) send(Input.KEY_DOWN, { keycode: KVK_SHIFT });
-      synthShift.add(keycode);
-    }
+    if (!MODIFIER_KEYCODES.has(keycode)) shiftFor(keycode, shifted);
     heldKeys.add(keycode);
     send(Input.KEY_DOWN, { keycode });
   });
