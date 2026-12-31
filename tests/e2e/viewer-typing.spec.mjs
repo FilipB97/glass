@@ -163,6 +163,11 @@ test.describe('an Android keyboard', () => {
     ['deletes from a word it had finished', [['hello', 0, 0], ['hello'], ['hell', 0, 5], ['hell']], 'hello<'],
     ['deletes an emoji whole', [['a👍🏽', 0, 0], ['a👍🏽'], ['a', 0, 5], ['a']], 'a👍🏽<'],
     ['types the same word twice', [['to', 0, 0], ['to'], ['to', 2, 2], ['to']], 'toto'],
+    // Digits often come without composing first.
+    ['goes on with a digit it typed outright', [['1'], ['11', 0, 1], ['110', 0, 2], ['110']], '110'],
+    ['settles again on a digit it typed outright', [['1'], ['1', 0, 1], ['1'], ['2']], '12'],
+    ['types digits outright', [['1'], ['1'], ['0']], '110'],
+    ['goes on after a space', [['a'], [' '], ['1'], ['12', 0, 1], ['12']], 'a 12'],
   ]) {
     test(name, async ({ page }) => {
       await compose(page, steps);
@@ -182,6 +187,14 @@ test.describe('an Android keyboard', () => {
       expect(await page.locator('#keys').inputValue()).toBe('');
     });
   }
+
+  test('deletes text it typed outright once', async ({ page }) => {
+    await compose(page, [['12']]);
+    await page.evaluate(() => document.execCommand('delete'));
+    await compose(page, [['3']]);
+    expect(await typed(page)).toBe('12<3');
+    expect(await page.locator('#keys').inputValue()).toBe('13');
+  });
 
   test('deletes nothing when tapped away from a word it went back to', async ({ page }) => {
     await compose(page, [['hello', 0, 0], ['hello'], ['helps', 0, 5]]);

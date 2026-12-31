@@ -1062,6 +1062,13 @@ export function attachInput({
     retyping = false;
   }
 
+  /** Sends what changed in the field since the last time. */
+  function settle() {
+    const now = keySink.value;
+    retype(typed, now);
+    typed = now;
+  }
+
   // Typing in Glass's own fields (token prompt, share link) stays local.
   const localField = (el) => el !== keySink && el?.matches?.('input, textarea');
 
@@ -1217,8 +1224,7 @@ export function attachInput({
     composing = false;
     const now = keySink.value;
     if (keepsTyped && now.includes(e.data)) {
-      retype(typed, now);
-      typed = now;
+      settle();
     } else {
       typeText(e.data);
       keySink.value = typed = '';
@@ -1237,6 +1243,8 @@ export function attachInput({
   keySink.addEventListener('beforeinput', (e) => {
     // Composition steps can't be cancelled; compositionend types the result.
     if (e.isComposing || /Composition/.test(e.inputType)) return;
+    // Left to change the field: a keyboard goes back to these too (digits, above all).
+    if (keepsTyped && (/^insert(Replacement)?Text$/.test(e.inputType) || (typed && e.inputType === 'deleteContentBackward'))) return;
     e.preventDefault();
     switch (e.inputType) {
       case 'insertText':
@@ -1258,6 +1266,12 @@ export function attachInput({
         tapKey(MAC_KEYCODES.Delete, false);
         break;
     }
+  });
+
+  if (keepsTyped) keySink.addEventListener('input', (e) => {
+    if (composing || e.isComposing || /Composition/.test(e.inputType)) return;
+    settle();
+    if (/\s$/.test(typed)) forgetTyped(); // on to the next word
   });
 
   /** Presses `code` with ⌘ (Ctrl on Windows and Linux). What it copies there is copied here. */
