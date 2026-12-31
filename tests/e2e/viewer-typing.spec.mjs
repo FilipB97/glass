@@ -163,6 +163,11 @@ test.describe('an Android keyboard', () => {
     ['deletes from a word it had finished', [['hello', 0, 0], ['hello'], ['hell', 0, 5], ['hell']], 'hello<'],
     ['deletes an emoji whole', [['a👍🏽', 0, 0], ['a👍🏽'], ['a', 0, 5], ['a']], 'a👍🏽<'],
     ['types the same word twice', [['to', 0, 0], ['to'], ['to', 2, 2], ['to']], 'toto'],
+    // Digits often come without composing first.
+    ['goes on with a digit it typed outright', [['1'], ['11', 0, 1], ['110', 0, 2], ['110']], '110'],
+    ['settles again on a digit it typed outright', [['1'], ['1', 0, 1], ['1'], ['2']], '12'],
+    ['types digits outright', [['1'], ['1'], ['0']], '110'],
+    ['goes on after a space', [['a'], [' '], ['1'], ['12', 2, 3], ['12']], 'a 12'],
   ]) {
     test(name, async ({ page }) => {
       await compose(page, steps);
@@ -170,25 +175,60 @@ test.describe('an Android keyboard', () => {
     });
   }
 
-  for (const [name, act] of [
-    ['a key', (page) => press(page, 'ArrowLeft', 'ArrowLeft')],
-    ['a tap', (page) => page.evaluate(() => window.dispatchEvent(new PointerEvent('pointerdown')))],
-    ['text of its own', (page) => page.keyboard.insertText(' ')],
+  const tap = (page) => page.evaluate(() => window.dispatchEvent(new PointerEvent('pointerdown')));
+  const backspace = (page) => page.evaluate(() => document.execCommand('delete'));
+
+  for (const [name, act, sent] of [
+    ['a key', (page) => press(page, 'ArrowLeft', 'ArrowLeft'), '[123]'],
+    ['a tap', tap, ''],
+    ['Enter', (page) => page.evaluate(() => document.execCommand('insertLineBreak')), '[36]'],
   ]) {
-    test(`starts over after ${name}, which moves the caret`, async ({ page }) => {
+    test(`after ${name}, goes on with a word without typing it again or replacing any of it`, async ({ page }) => {
       await compose(page, [['hello', 0, 0], ['hello']]);
-      expect(await page.locator('#keys').inputValue()).toBe('hello');
       await act(page);
-      expect(await page.locator('#keys').inputValue()).toBe('');
+      await compose(page, [['hellox', 0, 5], ['hellox']]);
+      expect(await typed(page)).toBe(`hello${sent}x`);
+      await act(page);
+      await compose(page, [['help', 0, 6], ['help']]);
+      expect(await typed(page)).toBe(`hello${sent}x${sent}p`);
     });
   }
+
+  test('after a tap, Backspace still deletes, and new text can be changed', async ({ page }) => {
+    await compose(page, [['hello', 0, 0], ['hello']]);
+    await tap(page);
+    await backspace(page);
+    expect(await typed(page)).toBe('hello<');
+    await compose(page, [['a', 4, 4], ['a'], ['b', 4, 5], ['b']]);
+    expect(await typed(page)).toBe('hello<a<b');
+  });
+
+  test('goes on with a digit after a space and Backspace', async ({ page }) => {
+    await compose(page, [['1', 0, 0], ['1'], [' ']]);
+    await backspace(page);
+    await compose(page, [['12', 0, 1], ['12']]);
+    expect(await typed(page)).toBe('1 <2');
+  });
+
+  test('starts over when the keyboard does', async ({ page }) => {
+    await compose(page, [['hello', 0, 0], ['hello']]);
+    await page.evaluate(() => document.getElementById('keys').blur());
+    expect(await page.locator('#keys').inputValue()).toBe('');
+  });
+
+  test('deletes text it typed outright once', async ({ page }) => {
+    await compose(page, [['12']]);
+    await page.evaluate(() => document.execCommand('delete'));
+    await compose(page, [['3']]);
+    expect(await typed(page)).toBe('12<3');
+    expect(await page.locator('#keys').inputValue()).toBe('13');
+  });
 
   test('deletes nothing when tapped away from a word it went back to', async ({ page }) => {
     await compose(page, [['hello', 0, 0], ['hello'], ['helps', 0, 5]]);
     await page.evaluate(() => window.dispatchEvent(new PointerEvent('pointerdown')));
     await compose(page, [['helps']]);
     expect(await typed(page)).toBe('hellops');
-    expect(await page.locator('#keys').inputValue()).toBe('');
   });
 });
 
