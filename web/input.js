@@ -47,6 +47,9 @@ const MODIFIER_CODES = ['MetaLeft', 'MetaRight', 'ShiftLeft', 'ShiftRight', 'Alt
 const MODIFIER_KEYCODES = new Set(MODIFIER_CODES.map((c) => MAC_KEYCODES[c]));
 const SHIFT_KEYCODES = [MAC_KEYCODES.ShiftLeft, MAC_KEYCODES.ShiftRight];
 
+/** Characters as Backspace deletes them: an emoji can be several code points. */
+const characters = (text) => (Intl.Segmenter ? Array.from(new Intl.Segmenter().segment(text), (s) => s.segment) : [...text]);
+
 /**
  * @param canvas      the video canvas
  * @param keySink     hidden textarea that holds keyboard focus (and summons the iPad keyboard)
@@ -146,6 +149,7 @@ export function attachInput({
   const UNBATCHED = new Set([Input.MOVE, Input.MOVE_BY, Input.PEN]);
   const send = (kind, fields) => {
     if (!UNBATCHED.has(kind)) scrolls.flush();
+    if (kind === Input.KEY_DOWN || kind === Input.TEXT) forgetTyped();
     sendNow(kind, fields);
   };
 
@@ -1034,6 +1038,30 @@ export function attachInput({
     for (const bytes of textEvents(text)) send(Input.TEXT, { bytes });
   }
 
+  // Some Android keyboards open a word they had finished again, to go on with it or delete from
+  // it. So there the field keeps what was typed, and only what changed in it is sent.
+  const keepsTyped = /Android/.test(navigator.userAgent);
+  let typed = ''; // what the field holds that the computer has, just before its caret
+  let composing = false;
+  let moved = false; // the caret may have moved while composing
+  let retyping = false;
+  function forgetTyped() {
+    if (!keepsTyped || retyping) return;
+    // (Emptying the field would end the composition.)
+    if (composing) moved = true;
+    else if (typed) keySink.value = typed = '';
+  }
+  /** Sends what turns `was` into `now`. Nothing is deleted once the caret may be elsewhere. */
+  function retype(was, now) {
+    const [a, b] = [was, now].map(characters);
+    let same = 0;
+    while (same < a.length && a[same] === b[same]) same++;
+    retyping = true;
+    for (let i = same; i < a.length && !moved; i++) tapKey(MAC_KEYCODES.Backspace, false);
+    typeText(b.slice(same).join(''));
+    retyping = false;
+  }
+
   // Typing in Glass's own fields (token prompt, share link) stays local.
   const localField = (el) => el !== keySink && el?.matches?.('input, textarea');
 
@@ -1184,11 +1212,26 @@ export function attachInput({
   // An IME (Chinese, Japanese, Korean; Android keyboards for every word) composes in the
   // key sink, which can't be stopped; what it settles on is typed, and the field emptied.
   let composed; // { text, at }: Safari can follow compositionend with the same insertText
+  keySink.addEventListener('compositionstart', () => { composing = true; });
   keySink.addEventListener('compositionend', (e) => {
-    typeText(e.data);
+    composing = false;
+    const now = keySink.value;
+    if (keepsTyped && now.includes(e.data)) {
+      retype(typed, now);
+      typed = now;
+    } else {
+      typeText(e.data);
+      keySink.value = typed = '';
+    }
+    if (moved) {
+      moved = false;
+      forgetTyped();
+    }
     composed = { text: e.data, at: performance.now() };
-    keySink.value = '';
   });
+  // A tap can move the computer's caret, or paste.
+  window.addEventListener('pointerdown', () => forgetTyped(), true);
+  keySink.addEventListener('blur', () => forgetTyped());
 
   // On-screen keyboard text (and anything else that bypassed keydown).
   keySink.addEventListener('beforeinput', (e) => {

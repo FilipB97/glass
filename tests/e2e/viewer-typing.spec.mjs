@@ -137,3 +137,65 @@ test('Cmd release retires a text press whose keyup was swallowed before the next
     { kind: 5, keycode: 59 }, { kind: 5, keycode: 16 }, { kind: 6, keycode: 16 }, { kind: 6, keycode: 59 },
   ]);
 });
+
+// A keyboard's own steps: compose [text, from, to] over what's in the field, or settle on [text].
+async function compose(page, steps) {
+  const cdp = await page.context().newCDPSession(page);
+  for (const [text, from, to] of steps) {
+    if (from === undefined) await cdp.send('Input.insertText', { text });
+    else await cdp.send('Input.imeSetComposition', { text, selectionStart: text.length, selectionEnd: text.length, replacementStart: from, replacementEnd: to });
+  }
+}
+/** What the computer ends up with, `<` for Backspace. */
+const typed = (page) => page.evaluate(() => events.map((e) => e.text ?? (e.kind === 5 ? (e.keycode === 51 ? '<' : `[${e.keycode}]`) : '')).join(''));
+
+test.describe('an Android keyboard', () => {
+  test.use({ userAgent: 'Mozilla/5.0 (Linux; Android 16; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Mobile Safari/537.36' });
+  test.beforeEach(async ({ page }) => {
+    await open(page, { mac: true });
+    await page.locator('#keys').focus();
+  });
+
+  for (const [name, steps, want] of [
+    ['goes on with a number it had finished', [['1', 0, 0], ['1'], ['11', 0, 1], ['110', 0, 2], ['110']], '110'],
+    ['goes on with a Korean word', [['가', 0, 0], ['가'], ['가나', 0, 1], ['가나']], '가나'],
+    ['changes the end of a word', [['각', 0, 0], ['각'], ['가나', 0, 1], ['가나']], '각<가나'],
+    ['deletes from a word it had finished', [['hello', 0, 0], ['hello'], ['hell', 0, 5], ['hell']], 'hello<'],
+    ['deletes an emoji whole', [['a👍🏽', 0, 0], ['a👍🏽'], ['a', 0, 5], ['a']], 'a👍🏽<'],
+    ['types the same word twice', [['to', 0, 0], ['to'], ['to', 2, 2], ['to']], 'toto'],
+  ]) {
+    test(name, async ({ page }) => {
+      await compose(page, steps);
+      expect(await typed(page)).toBe(want);
+    });
+  }
+
+  for (const [name, act] of [
+    ['a key', (page) => press(page, 'ArrowLeft', 'ArrowLeft')],
+    ['a tap', (page) => page.evaluate(() => window.dispatchEvent(new PointerEvent('pointerdown')))],
+    ['text of its own', (page) => page.keyboard.insertText(' ')],
+  ]) {
+    test(`starts over after ${name}, which moves the caret`, async ({ page }) => {
+      await compose(page, [['hello', 0, 0], ['hello']]);
+      expect(await page.locator('#keys').inputValue()).toBe('hello');
+      await act(page);
+      expect(await page.locator('#keys').inputValue()).toBe('');
+    });
+  }
+
+  test('deletes nothing when tapped away from a word it went back to', async ({ page }) => {
+    await compose(page, [['hello', 0, 0], ['hello'], ['helps', 0, 5]]);
+    await page.evaluate(() => window.dispatchEvent(new PointerEvent('pointerdown')));
+    await compose(page, [['helps']]);
+    expect(await typed(page)).toBe('hellops');
+    expect(await page.locator('#keys').inputValue()).toBe('');
+  });
+});
+
+test('elsewhere the field is emptied after each word', async ({ page }) => {
+  await open(page);
+  await page.locator('#keys').focus();
+  await compose(page, [['日本', 0, 0], ['日本']]);
+  expect(await typed(page)).toBe('日本');
+  expect(await page.locator('#keys').inputValue()).toBe('');
+});
