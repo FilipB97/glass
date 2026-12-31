@@ -325,3 +325,11 @@ test('elsewhere than on Windows nothing waits', () => {
   key('keydown', 'ControlLeft', { key: 'Control', ctrlKey: true });
   assert.deepEqual(of(Input.KEY_DOWN), [K.MetaLeft]);
 });
+
+test('one of Glass\'s own shortcuts, held down, runs once', () => {
+  const ran = [];
+  const { key, of } = setup({ localShortcut: () => 'fullscreen', onLocalShortcut: (a) => ran.push(a) });
+  for (const repeat of [false, true, true]) key('keydown', 'KeyF', { ctrlKey: true, shiftKey: true, repeat });
+  assert.deepEqual(ran, ['fullscreen']);
+  assert.deepEqual(of(Input.KEY_DOWN), []);
+});

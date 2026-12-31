@@ -177,6 +177,43 @@ test('cancelling a pending fullscreen or tap-restore capture does not leak fulls
   }
 });
 
+test('the fullscreen button says so when nothing comes of it, and the next click asks again', async ({ page }) => {
+  const host = await new Host().start();
+  try {
+    await page.addInitScript(() => {
+      let fs = null;
+      window.asked = 0;
+      window.browser = 'silent';
+      Object.defineProperty(document, 'fullscreenElement', { get: () => fs, configurable: true });
+      Element.prototype.requestFullscreen = function () {
+        asked++;
+        if (browser === 'silent') return new Promise(() => {});
+        if (browser === 'refuses') return Promise.reject(new TypeError('Permissions check failed'));
+        fs = this;
+        document.dispatchEvent(new Event('fullscreenchange'));
+        return Promise.resolve();
+      };
+    });
+    await page.goto(host.url());
+    await expectVideo(page);
+    const button = page.locator('#btn-fullscreen');
+    const said = page.locator('.toast', { hasText: 'Fullscreen didn’t open' });
+    await button.click();
+    await expect(said).toBeVisible();
+    await page.evaluate(() => { window.browser = 'refuses'; });
+    await said.locator('.close').click();
+    await expect(said).toHaveCount(0);
+    await button.click();
+    await expect(said).toBeVisible();
+    expect(await page.evaluate(() => asked)).toBe(2);
+    await page.evaluate(() => { window.browser = 'opens'; });
+    await button.click();
+    await expect(button).toHaveAttribute('data-pressed', '');
+  } finally {
+    await host.stop();
+  }
+});
+
 test('AltGr on a Windows keyboard is the Mac\'s ⌥, with no ⌘ in it', async ({ browser }) => {
   const host = await new Host().start();
   try {

@@ -2393,6 +2393,7 @@ let fullscreenGen = 0;
 let fullscreenWanted = false;
 let pendingFullscreen = false;
 let orientationLocked = false;
+const FULLSCREEN_WAIT_MS = 2000; // a browser can leave the question open for good
 
 function unlockOrientation() {
   if (!orientationLocked) return;
@@ -2429,9 +2430,13 @@ async function enterFullscreen({ persistCapture = false, restored = false } = {}
   leavingOnPurpose = false;
   try {
     try {
-      await document.documentElement.requestFullscreen();
+      await Promise.race([
+        document.documentElement.requestFullscreen(),
+        new Promise((_, reject) => setTimeout(reject, FULLSCREEN_WAIT_MS, new Error('no answer'))),
+      ]);
     } catch (e) {
       log('info', 'fullscreen not granted', { error: String(e?.message ?? e) });
+      if (fullscreenWanted && !restored) ui.toast({ text: 'Fullscreen didn’t open. Click again, or use the browser’s own (F11).' });
     }
     if (!fullscreenWanted) {
       if (document.fullscreenElement) {
@@ -2504,6 +2509,7 @@ async function toggleFullscreen() {
 
 document.addEventListener('fullscreenchange', () => {
   syncFullscreenButton();
+  log('info', `fullscreen ${document.fullscreenElement ? 'on' : leavingOnPurpose ? 'off' : 'off, not from Glass'}`);
   if (document.fullscreenElement) return;
   fullscreenGen++;
   fullscreenWanted = false;

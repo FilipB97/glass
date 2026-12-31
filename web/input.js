@@ -1115,7 +1115,7 @@ export function attachInput({
     const local = localShortcut(e);
     if (local) {
       e.preventDefault();
-      onLocalShortcut(local);
+      if (!e.repeat) onLocalShortcut(local);
       return;
     }
     // An IME is composing (229: the key that starts it): the result comes as compositionend.
