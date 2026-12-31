@@ -149,7 +149,7 @@ export function attachInput({
   const UNBATCHED = new Set([Input.MOVE, Input.MOVE_BY, Input.PEN]);
   const send = (kind, fields) => {
     if (!UNBATCHED.has(kind)) scrolls.flush();
-    if (kind === Input.KEY_DOWN || kind === Input.TEXT) forgetTyped();
+    if (kind === Input.KEY_DOWN || kind === Input.TEXT) caretMoved();
     sendNow(kind, fields);
   };
 
@@ -1038,35 +1038,41 @@ export function attachInput({
     for (const bytes of textEvents(text)) send(Input.TEXT, { bytes });
   }
 
-  // Some Android keyboards open a word they had finished again, to go on with it or delete from
-  // it. So there the field keeps what was typed, and only what changed in it is sent.
+  // Some Android keyboards open what they had finished again, to go on with it or delete from
+  // it, and don't notice when a page takes it away. So there the field keeps what was typed,
+  // and only what changed in it is sent.
   const keepsTyped = /Android/.test(navigator.userAgent);
-  let typed = ''; // what the field holds that the computer has, just before its caret
+  const MAX_TYPED = 2000;
+  let typed = ''; // what the field holds that the computer has
+  let behind = 0; // characters of it the computer's caret may have left: not to be replaced
   let composing = false;
-  let moved = false; // the caret may have moved while composing
-  let retyping = false;
+  let settling = false;
+  function caretMoved() {
+    if (keepsTyped && !settling) behind = characters(typed).length;
+  }
   function forgetTyped() {
-    if (!keepsTyped || retyping) return;
-    // (Emptying the field would end the composition.)
-    if (composing) moved = true;
-    else if (typed) keySink.value = typed = '';
+    if (!keepsTyped || composing) return;
+    if (keySink.value) keySink.value = '';
+    typed = '';
+    behind = 0;
   }
-  /** Sends what turns `was` into `now`. Nothing is deleted once the caret may be elsewhere. */
-  function retype(was, now) {
-    const [a, b] = [was, now].map(characters);
-    let same = 0;
-    while (same < a.length && a[same] === b[same]) same++;
-    retyping = true;
-    for (let i = same; i < a.length && !moved; i++) tapKey(MAC_KEYCODES.Backspace, false);
-    typeText(b.slice(same).join(''));
-    retyping = false;
-  }
-
   /** Sends what changed in the field since the last time. */
   function settle() {
-    const now = keySink.value;
-    retype(typed, now);
-    typed = now;
+    const [was, now] = [typed, keySink.value].map(characters);
+    let same = 0;
+    while (same < was.length && was[same] === now[same]) same++;
+    // Only deleting: Backspace was pressed, wherever the caret is.
+    const from = same === now.length ? same : Math.max(same, behind);
+    // What can't be deleted isn't typed again after the change either.
+    let end = now.length;
+    if (from > same) for (let i = was.length; i > same && end > same && was[i - 1] === now[end - 1]; i--) end--;
+    settling = true;
+    for (let i = from; i < was.length; i++) tapKey(MAC_KEYCODES.Backspace, false);
+    typeText(now.slice(same, end).join(''));
+    settling = false;
+    typed = keySink.value;
+    behind = Math.min(behind, now.length);
+    if (typed.length > MAX_TYPED && /\s$/.test(typed)) forgetTyped();
   }
 
   // Typing in Glass's own fields (token prompt, share link) stays local.
@@ -1222,29 +1228,25 @@ export function attachInput({
   keySink.addEventListener('compositionstart', () => { composing = true; });
   keySink.addEventListener('compositionend', (e) => {
     composing = false;
-    const now = keySink.value;
-    if (keepsTyped && now.includes(e.data)) {
+    if (keepsTyped && keySink.value.includes(e.data)) {
       settle();
     } else {
       typeText(e.data);
-      keySink.value = typed = '';
-    }
-    if (moved) {
-      moved = false;
+      keySink.value = '';
       forgetTyped();
     }
     composed = { text: e.data, at: performance.now() };
   });
   // A tap can move the computer's caret, or paste.
-  window.addEventListener('pointerdown', () => forgetTyped(), true);
-  keySink.addEventListener('blur', () => forgetTyped());
+  window.addEventListener('pointerdown', caretMoved, true);
+  keySink.addEventListener('blur', forgetTyped); // the keyboard starts over too
 
   // On-screen keyboard text (and anything else that bypassed keydown).
   keySink.addEventListener('beforeinput', (e) => {
     // Composition steps can't be cancelled; compositionend types the result.
     if (e.isComposing || /Composition/.test(e.inputType)) return;
     // Left to change the field: a keyboard goes back to these too (digits, above all).
-    if (keepsTyped && (/^insert(Replacement)?Text$/.test(e.inputType) || (typed && e.inputType === 'deleteContentBackward'))) return;
+    if (keepsTyped && (/^insert(Text|ReplacementText|LineBreak|Paragraph)$/.test(e.inputType) || (typed && e.inputType === 'deleteContentBackward'))) return;
     e.preventDefault();
     switch (e.inputType) {
       case 'insertText':
@@ -1270,8 +1272,10 @@ export function attachInput({
 
   if (keepsTyped) keySink.addEventListener('input', (e) => {
     if (composing || e.isComposing || /Composition/.test(e.inputType)) return;
-    settle();
-    if (/\s$/.test(typed)) forgetTyped(); // on to the next word
+    if (/^insert(LineBreak|Paragraph)$/.test(e.inputType)) {
+      typed = keySink.value;
+      tapKey(MAC_KEYCODES.Enter, false);
+    } else settle();
   });
 
   /** Presses `code` with ⌘ (Ctrl on Windows and Linux). What it copies there is copied here. */
