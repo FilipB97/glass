@@ -374,6 +374,28 @@ test('AltGr held down repeats its Ctrl too, and none goes', () => {
   assert.deepEqual([...new Set(of(Input.KEY_DOWN))], [K.AltRight, K.KeyV]);
 });
 
+test('AltGr let go in one of Glass\'s own fields is let go of, and Ctrl works after it', () => {
+  const { key, of } = windowsPC();
+  key('keydown', 'ControlLeft', { key: 'Control', ctrlKey: true });
+  key('keydown', 'AltRight', { key: 'AltGraph', ctrlKey: true, altKey: true });
+  const up = Object.assign(new Event('keyup', { cancelable: true }), { code: 'AltRight', key: 'AltGraph' });
+  Object.defineProperty(up, 'target', { value: { matches: () => true } });
+  win.dispatchEvent(up);
+  assert.deepEqual(of(Input.KEY_UP), [K.AltRight]);
+  key('keydown', 'ControlLeft', { key: 'Control', ctrlKey: true });
+  key('keydown', 'KeyC', { key: 'c', ctrlKey: true });
+  assert.deepEqual(of(Input.KEY_DOWN), [K.AltRight, K.MetaLeft, K.KeyC]);
+});
+
+test('AltGr while the mouse moves has no ⌘ in it', () => {
+  const { key, screens, pointer, of } = windowsPC();
+  key('keydown', 'ControlLeft', { key: 'Control', ctrlKey: true });
+  pointer(screens, 'pointermove', { ctrlKey: true });
+  key('keydown', 'AltRight', { key: 'AltGraph', ctrlKey: true, altKey: true });
+  key('keydown', 'KeyA', { key: 'ą' });
+  assert.deepEqual(of(Input.KEY_DOWN), [K.AltRight, K.KeyA]);
+});
+
 test('Ctrl is still ⌘: with a key, on its own, and with the right Alt pressed later', async () => {
   const { key, of } = windowsPC();
   key('keydown', 'ControlLeft', { key: 'Control', ctrlKey: true });

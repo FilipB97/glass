@@ -2429,14 +2429,23 @@ async function enterFullscreen({ persistCapture = false, restored = false } = {}
   pendingFullscreen = true;
   leavingOnPurpose = false;
   try {
+    let notice;
+    const failed = (error) => {
+      log('info', 'fullscreen not granted', { error });
+      if (gen === fullscreenGen && fullscreenWanted && !restored) notice ??= ui.toast({ text: 'Fullscreen didn’t open. Click again, or use the browser’s own (F11).' });
+    };
+    // Still waited for after that: it may only be slow. The next click asks again.
+    const slow = setTimeout(() => {
+      failed('no answer');
+      if (gen === fullscreenGen) pendingFullscreen = false;
+    }, FULLSCREEN_WAIT_MS);
     try {
-      await Promise.race([
-        document.documentElement.requestFullscreen(),
-        new Promise((_, reject) => setTimeout(reject, FULLSCREEN_WAIT_MS, new Error('no answer'))),
-      ]);
+      await document.documentElement.requestFullscreen();
+      notice?.dismiss();
     } catch (e) {
-      log('info', 'fullscreen not granted', { error: String(e?.message ?? e) });
-      if (fullscreenWanted && !restored) ui.toast({ text: 'Fullscreen didn’t open. Click again, or use the browser’s own (F11).' });
+      failed(String(e?.message ?? e));
+    } finally {
+      clearTimeout(slow);
     }
     if (!fullscreenWanted) {
       if (document.fullscreenElement) {

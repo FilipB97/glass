@@ -214,6 +214,34 @@ test('the fullscreen button says so when nothing comes of it, and the next click
   }
 });
 
+test('fullscreen that opens late takes its notice back, and captures the keyboard', async ({ page }) => {
+  const host = await new Host().start();
+  try {
+    await page.addInitScript(() => {
+      let fs = null;
+      window.locked = 0;
+      Object.defineProperty(document, 'fullscreenElement', { get: () => fs, configurable: true });
+      Element.prototype.requestFullscreen = function () {
+        return new Promise((resolve) => {
+          window.open = () => { fs = this; document.dispatchEvent(new Event('fullscreenchange')); resolve(); };
+        });
+      };
+      Object.defineProperty(navigator, 'keyboard', { value: { lock: async () => { locked++; }, unlock() {} } });
+    });
+    await page.goto(host.url());
+    await expectVideo(page);
+    await page.locator('#btn-fullscreen').click();
+    const said = page.locator('.toast', { hasText: 'Fullscreen didn’t open' });
+    await expect(said).toBeVisible();
+    await page.evaluate(() => window.open());
+    await expect(said).toHaveCount(0, { timeout: 2000 });
+    await expect(page.locator('#btn-fullscreen')).toHaveAttribute('data-pressed', '');
+    expect(await page.evaluate(() => locked)).toBe(1);
+  } finally {
+    await host.stop();
+  }
+});
+
 test('AltGr on a Windows keyboard is the Mac\'s ⌥, with no ⌘ in it', async ({ browser }) => {
   const host = await new Host().start();
   try {

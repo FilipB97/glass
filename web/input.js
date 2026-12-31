@@ -148,7 +148,8 @@ export function attachInput({
   // Moves don't wait for a pending scroll; clicks and keys go after it.
   const UNBATCHED = new Set([Input.MOVE, Input.MOVE_BY, Input.PEN]);
   const send = (kind, fields) => {
-    pressWaitingCtrl();
+    // (A mouse moving isn't pressed with Ctrl, and may come between AltGr's Ctrl and its Alt.)
+    if (kind !== Input.MOVE && kind !== Input.MOVE_BY) pressWaitingCtrl();
     if (!UNBATCHED.has(kind)) scrolls.flush();
     if (kind === Input.KEY_DOWN || kind === Input.TEXT) caretMoved();
     sendNow(kind, fields);
@@ -1209,14 +1210,15 @@ export function attachInput({
   });
 
   window.addEventListener('keyup', (e) => {
-    if (localField(e.target)) return;
+    // Let go of wherever the keyboard is by then, one of Glass's own fields too.
+    if (e.code === 'AltRight') altGr = false;
+    if (e.code === 'ControlLeft') pressWaitingCtrl(); // only tapped
+    if (localField(e.target) && !heldKeys.has(MAC_KEYCODES[codeOf(e)])) return;
     if (!e.metaKey) unfocusAfterPaste();
     const code = codeOf(e);
     const keycode = MAC_KEYCODES[code];
     if (keycode === undefined) return;
     e.preventDefault();
-    if (e.code === 'AltRight') altGr = false;
-    if (e.code === 'ControlLeft') pressWaitingCtrl(); // only tapped
     if (cmdForCtrl && CTRL_KEYCODES.includes(keycode)) {
       if (e.ctrlKey) return; // the other Ctrl is still down
       cmdForCtrl = false;
