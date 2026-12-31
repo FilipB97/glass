@@ -177,6 +177,30 @@ test('cancelling a pending fullscreen or tap-restore capture does not leak fulls
   }
 });
 
+test('AltGr on a Windows keyboard is the Mac\'s ⌥, with no ⌘ in it', async ({ browser }) => {
+  const host = await new Host().start();
+  try {
+    const page = await (await browser.newContext({ userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0' })).newPage();
+    await page.goto(host.url());
+    await expectVideo(page);
+    await host.clearInput();
+    // As Windows sends it: a Ctrl nobody pressed comes first.
+    await page.evaluate(() => {
+      const fire = (type, code, key, held = {}) => window.dispatchEvent(new KeyboardEvent(type, { code, key, bubbles: true, cancelable: true, ...held }));
+      fire('keydown', 'ControlLeft', 'Control', { ctrlKey: true });
+      fire('keydown', 'AltRight', 'AltGraph', { ctrlKey: true, altKey: true });
+      fire('keydown', 'KeyA', 'ą');
+      fire('keyup', 'KeyA', 'ą');
+      fire('keyup', 'ControlLeft', 'Control', { altKey: true });
+      fire('keyup', 'AltRight', 'AltGraph');
+    });
+    await expect.poll(async () => (await host.input('keyup')).events.length).toBe(2);
+    expect((await host.input('keydown')).events.map((e) => e.keycode)).toEqual([0x3d, 0x00]);
+  } finally {
+    await host.stop();
+  }
+});
+
 test('Glass shortcuts can be turned off, so the computer gets the keys', async ({ page }) => {
   const host = await new Host().start();
   try {

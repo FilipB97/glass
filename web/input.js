@@ -64,7 +64,7 @@ const characters = (text) => (Intl.Segmenter ? Array.from(new Intl.Segmenter().s
  */
 export function attachInput({
   screens, keySink, send: sendNow, control, nextClipboard, onMacCopy = () => {}, onPaste, onPasteFiles, localShortcut = () => undefined, onLocalShortcut, swapCmdOption = false,
-  ctrlAsCmd = true, pcKeyboard = false, macViewer = /Macintosh|Mac OS X/.test(navigator.userAgent), onZoom, onResize = () => {},
+  ctrlAsCmd = true, pcKeyboard = false, macViewer = /Macintosh|Mac OS X/.test(navigator.userAgent), windowsViewer = /Windows/.test(navigator.userAgent), onZoom, onResize = () => {},
 }) {
   // With iPadOS set to turn the physical ⌘ key into ⌥ (so it can't claim ⌘Tab etc.),
   // swap them back here so the Mac gets the keys the user actually pressed.
@@ -98,7 +98,7 @@ export function attachInput({
     const code = physicalCode(e);
     return (!macHost ? undefined : pc ? PC[code] : swap ? SWAPPED[code] : undefined) ?? code;
   };
-  const cmdHeld = (e) => (!macHost ? e.metaKey : pc ? e.ctrlKey : swap ? e.altKey : e.metaKey);
+  const cmdHeld = (e) => (!macHost ? e.metaKey : pc ? e.ctrlKey && !altGr : swap ? e.altKey : e.metaKey);
   // Copy and paste: ⌘ on a Mac host; Ctrl on Windows and Linux (and ⌘V still pastes this
   // device's clipboard there, as a Mac viewer expects).
   const copyHeld = (e) => (macHost ? cmdHeld(e) : e.ctrlKey && !e.altKey && !e.metaKey);
@@ -148,6 +148,7 @@ export function attachInput({
   // Moves don't wait for a pending scroll; clicks and keys go after it.
   const UNBATCHED = new Set([Input.MOVE, Input.MOVE_BY, Input.PEN]);
   const send = (kind, fields) => {
+    pressWaitingCtrl();
     if (!UNBATCHED.has(kind)) scrolls.flush();
     if (kind === Input.KEY_DOWN || kind === Input.TEXT) caretMoved();
     sendNow(kind, fields);
@@ -1075,6 +1076,33 @@ export function attachInput({
     if (typed.length > MAX_TYPED && /\s$/.test(typed)) forgetTyped();
   }
 
+  // Windows presses AltGr as a left Ctrl and, right after it, the right Alt. That Ctrl isn't one
+  // (a Mac would get ⌘), so a left Ctrl waits to see what follows; anything else sends it first.
+  const ALTGR_WITHIN_MS = 50; // by the events' own times, however late they get here
+  const CTRL_WAITS_MS = 100;
+  let waitingCtrl; // { keycode, at, timer }
+  let altGr = false;
+  function pressWaitingCtrl() {
+    if (!waitingCtrl) return;
+    const { keycode, timer } = waitingCtrl;
+    waitingCtrl = undefined;
+    clearTimeout(timer);
+    heldKeys.add(keycode);
+    send(Input.KEY_DOWN, { keycode });
+  }
+  /** Whether this keydown was AltGr's Ctrl, or one that waits. */
+  function heldBackCtrl(e, keycode) {
+    if (!windowsViewer) return false;
+    if (e.code === 'AltRight' && waitingCtrl && e.timeStamp - waitingCtrl.at < ALTGR_WITHIN_MS) {
+      clearTimeout(waitingCtrl.timer);
+      waitingCtrl = undefined;
+      altGr = true;
+    }
+    if (e.code !== 'ControlLeft' || heldKeys.has(keycode)) return false;
+    if (!altGr && !waitingCtrl) waitingCtrl = { keycode, at: e.timeStamp, timer: setTimeout(pressWaitingCtrl, CTRL_WAITS_MS) };
+    return true;
+  }
+
   // Typing in Glass's own fields (token prompt, share link) stays local.
   const localField = (el) => el !== keySink && el?.matches?.('input, textarea');
 
@@ -1105,6 +1133,10 @@ export function attachInput({
     }
     // On-screen keyboards often report no code; their text arrives via beforeinput.
     if (keycode === undefined) return;
+    if (heldBackCtrl(e, keycode)) {
+      e.preventDefault();
+      return;
+    }
 
     if (pasteHeld(e) && code === 'KeyV') {
       // On Windows and Linux ⌘ is the Windows/Super key, and letting it go alone opens Start
@@ -1171,6 +1203,8 @@ export function attachInput({
     const keycode = MAC_KEYCODES[code];
     if (keycode === undefined) return;
     e.preventDefault();
+    if (e.code === 'AltRight') altGr = false;
+    if (e.code === 'ControlLeft') pressWaitingCtrl(); // only tapped
     if (cmdForCtrl && CTRL_KEYCODES.includes(keycode)) {
       if (e.ctrlKey) return; // the other Ctrl is still down
       cmdForCtrl = false;
@@ -1189,6 +1223,9 @@ export function attachInput({
   });
 
   window.addEventListener('blur', () => {
+    clearTimeout(waitingCtrl?.timer);
+    waitingCtrl = undefined;
+    altGr = false;
     releaseAllKeys();
     releaseButtons();
     unfocusAfterPaste();

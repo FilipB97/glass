@@ -259,3 +259,69 @@ test('a shifted character from a keyboard that reports no Shift (iPhone `@`) bri
   key('keyup', 'Digit2', { key: '2' });
   assert.deepEqual(keys(), [['down', K.Digit2], ['up', K.Digit2]]);
 });
+
+// ---- AltGr on Windows: a Ctrl nobody pressed, and right after it the right Alt ----
+
+const windowsPC = () => {
+  const t = setup({ windowsViewer: true, pcKeyboard: true });
+  t.input.setHostOs('macos');
+  return t;
+};
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+test('AltGr types what ⌥ does on the Mac, with no ⌘ in it', () => {
+  const { key, of } = windowsPC();
+  for (const letter of ['KeyA', 'KeyZ']) {
+    key('keydown', 'ControlLeft', { key: 'Control', ctrlKey: true });
+    key('keydown', 'AltRight', { key: 'AltGraph', ctrlKey: true, altKey: true });
+    key('keydown', letter, { key: 'ą' });
+    key('keyup', letter, { key: 'ą' });
+    key('keyup', 'ControlLeft', { key: 'Control', altKey: true });
+    key('keyup', 'AltRight', { key: 'AltGraph' });
+  }
+  assert.deepEqual(of(Input.KEY_DOWN), [K.AltRight, K.KeyA, K.AltRight, K.KeyZ]);
+  assert.deepEqual(of(Input.KEY_UP), [K.KeyA, K.AltRight, K.KeyZ, K.AltRight]);
+});
+
+test('AltGr held down repeats its Ctrl too, and none goes', () => {
+  const { key, of } = windowsPC();
+  for (let i = 0; i < 3; i++) {
+    key('keydown', 'ControlLeft', { key: 'Control', ctrlKey: true, repeat: i > 0 });
+    key('keydown', 'AltRight', { key: 'AltGraph', ctrlKey: true, altKey: true, repeat: i > 0 });
+  }
+  // A key AltGr makes nothing of still has Ctrl and Alt down: no paste, no copy.
+  key('keydown', 'KeyV', { key: 'v', ctrlKey: true, altKey: true });
+  assert.deepEqual([...new Set(of(Input.KEY_DOWN))], [K.AltRight, K.KeyV]);
+});
+
+test('Ctrl is still ⌘: with a key, on its own, and with the right Alt pressed later', async () => {
+  const { key, of } = windowsPC();
+  key('keydown', 'ControlLeft', { key: 'Control', ctrlKey: true });
+  key('keydown', 'KeyS', { key: 's', ctrlKey: true });
+  assert.deepEqual(of(Input.KEY_DOWN), [K.MetaLeft, K.KeyS]);
+  key('keyup', 'KeyS', { key: 's', ctrlKey: true });
+  key('keyup', 'ControlLeft', { key: 'Control' });
+  assert.deepEqual(of(Input.KEY_UP), [K.KeyS, K.MetaLeft]);
+  key('keydown', 'ControlLeft', { key: 'Control', ctrlKey: true });
+  key('keyup', 'ControlLeft', { key: 'Control' });
+  assert.deepEqual(of(Input.KEY_DOWN).slice(2), [K.MetaLeft], 'a tap');
+  key('keydown', 'ControlLeft', { key: 'Control', ctrlKey: true });
+  await wait(130);
+  assert.deepEqual(of(Input.KEY_DOWN).slice(3), [K.MetaLeft], 'held');
+  key('keydown', 'AltRight', { key: 'Alt', ctrlKey: true, altKey: true });
+  assert.deepEqual(of(Input.KEY_DOWN).slice(4), [K.AltRight]);
+});
+
+test('Ctrl and a click at once: Ctrl goes first', () => {
+  const { key, screens, pointer, sent } = windowsPC();
+  key('keydown', 'ControlLeft', { key: 'Control', ctrlKey: true });
+  pointer(screens, 'pointerdown', { ctrlKey: true });
+  assert.deepEqual(sent.filter(([k]) => k === Input.KEY_DOWN || k === Input.DOWN), [[Input.KEY_DOWN, K.MetaLeft], [Input.DOWN, 0]]);
+});
+
+test('elsewhere than on Windows nothing waits', () => {
+  const { input, key, of } = setup({ pcKeyboard: true });
+  input.setHostOs('macos');
+  key('keydown', 'ControlLeft', { key: 'Control', ctrlKey: true });
+  assert.deepEqual(of(Input.KEY_DOWN), [K.MetaLeft]);
+});
